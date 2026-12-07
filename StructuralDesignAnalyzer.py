@@ -1,5 +1,6 @@
-"""Structural Design Project Analyzer v0.4: read-only ZIP inventory GUI."""
+"""Structural Design Project Analyzer v0.5: ZIP inventory and HSG workbook extraction."""
 import hashlib
+import io
 import re
 import threading
 import zipfile
@@ -7,11 +8,11 @@ from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-VERSION = '0.4.1'
+VERSION = '0.5.0'
 HEADERS = ['Category', 'Level', 'Stage', 'Filename', 'Folder', 'Extension',
            'Size (KB)', 'Document Status', 'Duplicate Status', 'SHA256', 'Path Within ZIP']
 VOID_PARTS = {'void', 'superseded', 'obsolete', 'archive', 'archived', 'old'}
@@ -127,6 +128,78 @@ def analyze_zip(path):
             row['Duplicate Status'] += '; same name, different content'
     return rows
 
+# V0.5: conservative, review-only extraction from HSG Excel sheets.
+# Extract labeled adjacent values, not engineering interpretations.
+HSG_SHEET_WORDS = ('critical', 'production', 'homebuyer', 'selection')
+HSG_KEYWORDS = ('foundation', 'basement', 'crawl', 'slab', 'floor', 'joist',
+                'wall', 'stud', 'roof', 'truss', 'pitch', 'sheathing', 'subfascia',
+                'stair', 'beam', 'header', 'garage', 'window', 'door', 'anchor',
+                'plate', 'snow', 'wind', 'load', 'code', 'city', 'state',
+                'county', 'builder', 'job', 'project', 'set date', 'crew',
+                'crane', 'trailer', 'boot', 'rake', 'notes')
+HSG_HEADERS = ['Document', 'Worksheet', 'Label Cell', 'Label', 'Value Cell',
+               'Extracted Value', 'Review Status', 'Source Path']
+
+def extract_hsg(path, inventory_rows):
+    """Read HSG .xlsm/.xlsx from ZIP; never execute macros or write source."""
+    findings, issues = [], []
+    candidates = [r for r in inventory_rows if r['Category'] == 'HSG'
+                  and r['Extension'] in ('.xlsm', '.xlsx')]
+    if not candidates:
+        issues.append('No HSG Excel workbook found in scanned folders; HSG PDFs are not parsed in v0.5.')
+        return findings, issues
+    with zipfile.ZipFile(path) as archive:
+        for entry in candidates:
+            source = entry['Path Within ZIP']
+            try:
+                info = archive.getinfo(source)
+                if info.file_size > 80 * 1024 * 1024:
+                    issues.append(source + ': exceeds 80 MB uncompressed safety limit.')
+                    continue
+                content = archive.read(info)
+                book = load_workbook(io.BytesIO(content), read_only=True, data_only=True,
+                                     keep_links=False)
+                try:
+                    for sheet in book:
+                        if not any(word in sheet.title.casefold() for word in HSG_SHEET_WORDS):
+                            continue
+                        if sheet.max_row and sheet.max_row > 15000:
+                            issues.append(source + ' / ' + sheet.title + ': sheet too large; skipped.')
+                            continue
+                        for row in sheet.iter_rows(min_row=1, max_row=min(sheet.max_row or 1, 15000),
+                                                   max_col=min(sheet.max_column or 1, 60)):
+                            for pos, cell in enumerate(row[:-1]):
+                                label = cell.value
+                                if not isinstance(label, str):
+                                    continue
+                                label = label.strip()
+                                if not (3 <= len(label) <= 100):
+                                    continue
+                                if not any(word in label.casefold() for word in HSG_KEYWORDS):
+                                    continue
+                                neighbor = row[pos + 1]
+                                value = neighbor.value
+                                if value is None or value == '':
+                                    continue
+                                if isinstance(value, str) and value.lstrip().startswith('='):
+                                    # Treat untrusted text as literal, never as Excel formula.
+                                    value = "'" + value
+                                if isinstance(value, str) and len(value) > 600:
+                                    value = value[:600] + ' [truncated]'
+                                findings.append([entry['Filename'], sheet.title, cell.coordinate,
+                                                 label, neighbor.coordinate, str(value),
+                                                 'Candidate - designer verification required', source])
+                                if len(findings) >= 3000:
+                                    issues.append('Reached 3000 extracted entries; remaining cells skipped.')
+                                    return findings, issues
+                finally:
+                    book.close()
+            except Exception as exc:
+                issues.append(source + ': could not read HSG (' + str(exc)[:180] + ')')
+    if not findings:
+        issues.append('No adjacent labeled values found; layout may use merged or distant fields.')
+    return findings, issues
+
 def format_sheet(ws, widths):
     ws.freeze_panes = 'A2'
     ws.auto_filter.ref = ws.dimensions
@@ -139,7 +212,7 @@ def format_sheet(ws, widths):
         for cell in row:
             if isinstance(cell.value, str): cell.data_type = 's'  # filenames are literal text, not formulas
 
-def export_workbook(rows, output, project_name):
+def export_workbook(rows, output, project_name, findings=None, issues=None):
     wb = Workbook()
     ws = wb.active; ws.title = 'Document Inventory'
     ws.append(HEADERS)
@@ -162,6 +235,17 @@ def export_workbook(rows, output, project_name):
         subset = [r for r in rows if r['Level'] == level]
         levels.append([level, len(subset), ', '.join(sorted(set(r['Category'] for r in subset)))])
     format_sheet(levels, [18, 15, 100])
+    hsg = wb.create_sheet('HSG Findings')
+    hsg.append(HSG_HEADERS)
+    for finding in (findings or []): hsg.append(finding)
+    format_sheet(hsg, [40, 27, 17, 48, 17, 58, 45, 90])
+    review = wb.create_sheet('Extraction Notes')
+    review.append(['Review / Limitation'])
+    for issue in (issues or ['No extraction warnings reported.']): review.append([issue])
+    review.append(['HSG findings are adjacent-cell candidates only, not confirmed design criteria.'])
+    review.append(['Formula caches may be blank or stale; original HSG is not modified.'])
+    review.append(['No PDF or visual plan interpretation in v0.5.'])
+    format_sheet(review, [110])
     wb.save(output)
 
 class App:
@@ -171,6 +255,8 @@ class App:
         self.root.geometry('1250x680')
         self.path = None
         self.rows = []
+        self.findings = []
+        self.issues = []
         self.status = tk.StringVar(value='Select a project ZIP to begin.')
         top = ttk.Frame(root, padding=12); top.pack(fill='x')
         self.label = ttk.Label(top, text='No project selected')
@@ -198,6 +284,8 @@ class App:
         if not path: return
         self.path = Path(path)
         self.rows = []
+        self.findings = []
+        self.issues = []
         self.tree.delete(*self.tree.get_children())
         self.label.configure(text=str(self.path))
         self.status.set('Ready to analyze.')
@@ -211,34 +299,37 @@ class App:
         def worker():
             try:
                 rows = analyze_zip(self.path)
-                self.root.after(0, lambda: self.finish(rows, None))
+                findings, issues = extract_hsg(self.path, rows)
+                self.root.after(0, lambda: self.finish(rows, None, findings, issues))
             except Exception as exc:
                 msg = str(exc)
                 self.root.after(0, lambda: self.finish(None, msg))
         threading.Thread(target=worker, daemon=True).start()
 
-    def finish(self, rows, error):
+    def finish(self, rows, error, findings=None, issues=None):
         self.scan_btn.configure(state='normal')
         if error:
             self.status.set('Analysis failed.')
             messagebox.showerror('Analysis error', error)
             return
         self.rows = rows
+        self.findings = findings or []
+        self.issues = issues or []
         self.tree.delete(*self.tree.get_children())
         for r in rows:
             self.tree.insert('', 'end', values=[r[k] for k in ('Category', 'Level', 'Stage', 'Filename', 'Folder', 'Document Status', 'Duplicate Status')])
-        self.status.set(f'{len(rows)} files inventoried. Review flags before using documents for design.')
+        self.status.set(f'{len(rows)} files inventoried; {len(self.findings)} HSG candidate values. Designer review required.')
 
     def export(self):
         if not self.rows:
             messagebox.showwarning('No inventory', 'Analyze a ZIP first.')
             return
         output = filedialog.asksaveasfilename(defaultextension='.xlsx',
-            initialfile=self.path.stem + '_DocumentInventory_v02.xlsx',
+            initialfile=self.path.stem + '_ProjectReview_v05.xlsx',
             filetypes=[('Excel workbook', '*.xlsx')])
         if not output: return
         try:
-            export_workbook(self.rows, output, self.path.name)
+            export_workbook(self.rows, output, self.path.name, self.findings, self.issues)
             self.status.set('Exported: ' + output)
             messagebox.showinfo('Export complete', output)
         except Exception as exc:
