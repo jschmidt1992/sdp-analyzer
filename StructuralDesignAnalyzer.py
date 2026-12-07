@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-VERSION = '0.4'
+VERSION = '0.4.1'
 HEADERS = ['Category', 'Level', 'Stage', 'Filename', 'Folder', 'Extension',
            'Size (KB)', 'Document Status', 'Duplicate Status', 'SHA256', 'Path Within ZIP']
 VOID_PARTS = {'void', 'superseded', 'obsolete', 'archive', 'archived', 'old'}
@@ -43,7 +43,7 @@ def classify(filename, folder):
     floor_match = re.search(r'(?<!\w)(1st|first|2nd|second|3rd|third)[ _-]*floor\b', stem)
     floor_num = ({'1st': 1, 'first': 1, '2nd': 2, 'second': 2,
                   '3rd': 3, 'third': 3}.get(floor_match.group(1)) if floor_match else None)
-    is_wall = bool(re.search(r'(?:ext(?:erior)?|int(?:erior)?)[ _-]*walls?\b|wall[ _-]*components?\b|wall[ _-]*panels?\b', stem))
+    is_wall = bool(re.search(r'(?:ext(?:erior)?|int(?:erior)?)[ _-]*walls?\b|wall[ _-]*components?\b|wall[ _-]*panels?\b|^components?\b', stem))
     is_floor = bool(re.search(r'floor[ _-]*(?:framing|layout|joists?|trusses?|calcs?|calculations)|(?:floor|joist)[ _-]*framing', stem))
     is_roof = bool(re.search(r'roof[ _-]*(?:truss|framing|layout|calc)|truss[ _-]*(?:layout|drawing)', stem))
     if not level and floor_num:
