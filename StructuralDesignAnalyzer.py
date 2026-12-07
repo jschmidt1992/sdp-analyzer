@@ -1,370 +1,206 @@
-import os
+"""Structural Design Project Analyzer v0.2: read-only ZIP inventory GUI."""
+import hashlib
 import re
+import threading
 import zipfile
+from collections import Counter, defaultdict
+from pathlib import Path, PurePosixPath
 import tkinter as tk
-
-from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 
-APP_NAME = "Wausau Homes Structural Design Project Analyzer"
-APP_VERSION = "0.1"
+VERSION = '0.2'
+HEADERS = ['Category', 'Level', 'Stage', 'Filename', 'Folder', 'Extension',
+           'Size (KB)', 'Document Status', 'Duplicate Status', 'SHA256', 'Path Within ZIP']
+VOID_PARTS = {'void', 'superseded', 'obsolete', 'archive', 'archived', 'old'}
+LEVEL_PATTERN = re.compile(r'(?<![A-Z0-9])(SL\d+|F\d+|S\d+|R\d+)(?![A-Z0-9])', re.I)
 
+def classify(filename, folder):
+    n = filename.lower()
+    stem = Path(n).stem
+    level_match = LEVEL_PATTERN.search(stem)
+    level = level_match.group(1).upper() if level_match else ''
+    if re.search(r'packing[ _-]*list', n): return 'Packing List', level, 'Production'
+    if 'drj' in n and 'placement' in n: return 'DRJ Placement', level, 'Setup / Design'
+    if 'hsg' in n: return 'HSG', level, 'Setup / Production'
+    if 'order' in n and ('spec' in n or 'specification' in n): return 'Order Specifications', level, 'Setup'
+    if re.search(r'(?:^|[ _-])c(?:[ _-](?:apk|rev\w*))?$', stem): return 'C Plans', level, 'Setup / Design'
+    if 'drj' in n or 'sealed' in n or 'unsealed' in n: return 'DRJ / Engineering', level, 'Setup / Design'
+    if 'check' in n and 'list' in n: return 'Checklist', level, 'Design'
+    if 'header' in n or 'beam calc' in n: return 'Header / Beam Calculations', level, 'Design'
+    if 'crew list' in n or 'crew hour' in n: return 'Crew Information', level, 'Production'
+    if 'material' in n or 'matsum' in n: return 'Materials / BOM', level, 'Production'
+    if 'truss' in n: return 'Truss Documentation', level, 'Design / Production'
+    if 'rake' in n: return 'Rake Documentation', level, 'Production'
+    if 'cutting' in n: return 'Cutting Reports', level, 'Production'
+    if 'ext wall' in n or 'int wall' in n or 'components' in n: return 'Wall / Component Drawings', level, 'Design / Production'
+    if 'stairs' in n: return 'Stair Documentation', level, 'Design / Production'
+    if 'window' in n or 'door' in n: return 'Windows / Doors', level, 'Setup / Production'
+    if level: return 'Structural Level Drawing', level, 'Design / Production'
+    return 'Other Document', '', 'Unassigned'
 
-class StructuralDesignAnalyzer:
+def analyze_zip(path):
+    rows = []
+    hashes = defaultdict(list)
+    with zipfile.ZipFile(path) as z:
+        if z.testzip() is not None:
+            raise ValueError('ZIP contains a damaged member. No inventory was generated.')
+        for item in z.infolist():
+            if item.is_dir(): continue
+            internal = item.filename.replace('\\', '/')
+            parts = PurePosixPath(internal).parts
+            filename = parts[-1]
+            folder = '/'.join(parts[:-1]) or 'Project Root'
+            category, level, stage = classify(filename, folder)
+            void = bool(set(x.lower() for x in parts[:-1]) & VOID_PARTS)
+            # Content hashes identify identical copies; no file is extracted.
+            h = hashlib.sha256()
+            with z.open(item) as src:
+                for block in iter(lambda: src.read(1024 * 1024), b''):
+                    h.update(block)
+            digest = h.hexdigest()
+            idx = len(rows)
+            hashes[digest].append(idx)
+            rows.append({'Category': category, 'Level': level or 'General', 'Stage': stage,
+                         'Filename': filename, 'Folder': folder,
+                         'Extension': Path(filename).suffix.lower(),
+                         'Size (KB)': round(item.file_size / 1024, 1),
+                         'Document Status': 'Review: void/superseded folder' if void else 'Candidate: verify revision',
+                         'Duplicate Status': '', 'SHA256': digest, 'Path Within ZIP': internal})
+    for indices in hashes.values():
+        if len(indices) > 1:
+            for i in indices:
+                rows[i]['Duplicate Status'] = f'Identical content ({len(indices)} copies)'
+        else:
+            rows[indices[0]]['Duplicate Status'] = 'Unique content'
+    # Different content with same filename is a possible revision conflict.
+    by_name = defaultdict(set)
+    for row in rows: by_name[row['Filename'].lower()].add(row['SHA256'])
+    for row in rows:
+        if len(by_name[row['Filename'].lower()]) > 1:
+            row['Duplicate Status'] += '; same name, different content'
+    return rows
 
+def format_sheet(ws, widths):
+    ws.freeze_panes = 'A2'
+    ws.auto_filter.ref = ws.dimensions
+    for cell in ws[1]:
+        cell.fill = PatternFill('solid', fgColor='1F4E78')
+        cell.font = Font(bold=True, color='FFFFFF')
+        cell.alignment = Alignment(wrap_text=True)
+    for i, width in enumerate(widths, 1): ws.column_dimensions[get_column_letter(i)].width = width
+    for row in ws.iter_rows(min_row=2):
+        for cell in row:
+            if isinstance(cell.value, str): cell.data_type = 's'  # filenames are literal text, not formulas
+
+def export_workbook(rows, output, project_name):
+    wb = Workbook()
+    ws = wb.active; ws.title = 'Document Inventory'
+    ws.append(HEADERS)
+    for r in rows: ws.append([r[h] for h in HEADERS])
+    format_sheet(ws, [28, 14, 22, 55, 58, 14, 14, 33, 40, 68, 90])
+    summary = wb.create_sheet('Project Summary')
+    summary.append(['Metric', 'Value'])
+    summary.append(['Project archive', project_name])
+    summary.append(['Total files', len(rows)])
+    summary.append(['Flagged void/superseded', sum('void/superseded' in r['Document Status'] for r in rows)])
+    summary.append(['Files with identical copies', sum('Identical content' in r['Duplicate Status'] for r in rows)])
+    summary.append(['Files with same-name conflicts', sum('different content' in r['Duplicate Status'] for r in rows)])
+    summary.append(['', ''])
+    summary.append(['Category', 'Files'])
+    for name, count in sorted(Counter(r['Category'] for r in rows).items()): summary.append([name, count])
+    format_sheet(summary, [42, 70])
+    levels = wb.create_sheet('Level Summary')
+    levels.append(['Level', 'Files', 'Categories'])
+    for level in sorted(set(r['Level'] for r in rows)):
+        subset = [r for r in rows if r['Level'] == level]
+        levels.append([level, len(subset), ', '.join(sorted(set(r['Category'] for r in subset)))])
+    format_sheet(levels, [18, 15, 100])
+    wb.save(output)
+
+class App:
     def __init__(self, root):
-
         self.root = root
-        self.root.title(f"{APP_NAME} - v{APP_VERSION}")
-        self.root.geometry("1100x650")
-        self.root.minsize(850, 500)
+        self.root.title('Structural Design Project Analyzer v' + VERSION)
+        self.root.geometry('1250x680')
+        self.path = None
+        self.rows = []
+        self.status = tk.StringVar(value='Select a project ZIP to begin.')
+        top = ttk.Frame(root, padding=12); top.pack(fill='x')
+        self.label = ttk.Label(top, text='No project selected')
+        self.label.pack(side='left', fill='x', expand=True)
+        ttk.Button(top, text='Select ZIP', command=self.select).pack(side='left', padx=5)
+        self.scan_btn = ttk.Button(top, text='Analyze Project', command=self.scan)
+        self.scan_btn.pack(side='left', padx=5)
+        self.export_btn = ttk.Button(top, text='Export Excel', command=self.export)
+        self.export_btn.pack(side='left', padx=5)
+        frame = ttk.Frame(root, padding=(12, 0, 12, 12)); frame.pack(fill='both', expand=True)
+        columns = ('Category', 'Level', 'Stage', 'Filename', 'Folder', 'Document Status', 'Duplicate Status')
+        self.tree = ttk.Treeview(frame, columns=columns, show='headings')
+        for col in columns:
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=155 if col != 'Filename' else 260, minwidth=95)
+        sy = ttk.Scrollbar(frame, orient='vertical', command=self.tree.yview)
+        sx = ttk.Scrollbar(frame, orient='horizontal', command=self.tree.xview)
+        self.tree.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+        sy.pack(side='right', fill='y'); sx.pack(side='bottom', fill='x')
+        self.tree.pack(fill='both', expand=True)
+        ttk.Label(root, textvariable=self.status, padding=8).pack(fill='x')
 
-        self.zip_path = None
-        self.documents = []
-
-        self.build_interface()
-
-    # --------------------------------------------------
-    # USER INTERFACE
-    # --------------------------------------------------
-
-    def build_interface(self):
-
-        title = tk.Label(
-            self.root,
-            text="STRUCTURAL DESIGN PROJECT ANALYZER",
-            font=("Segoe UI", 18, "bold"),
-        )
-
-        title.pack(pady=15)
-
-        subtitle = tk.Label(
-            self.root,
-            text="Project Document Identification and Inventory",
-            font=("Segoe UI", 11),
-        )
-
-        subtitle.pack(pady=5)
-
-        # Project selection
-
-        selection_frame = tk.Frame(self.root)
-        selection_frame.pack(fill="x", padx=20, pady=15)
-
-        self.project_label = tk.Label(
-            selection_frame, text="No project selected", anchor="w"
-        )
-
-        self.project_label.pack(side="left", fill="x", expand=True)
-
-        select_button = tk.Button(
-            selection_frame,
-            text="Select Project ZIP",
-            command=self.select_project,
-            width=20,
-        )
-
-        select_button.pack(side="right")
-
-        # Action buttons
-
-        button_frame = tk.Frame(self.root)
-        button_frame.pack(pady=10)
-
-        analyze_button = tk.Button(
-            button_frame, text="Analyze Project", command=self.analyze_project, width=20
-        )
-
-        analyze_button.pack(side="left", padx=10)
-
-        export_button = tk.Button(
-            button_frame,
-            text="Export Excel Inventory",
-            command=self.export_excel,
-            width=20,
-        )
-
-        export_button.pack(side="left", padx=10)
-
-        # Document inventory
-
-        columns = ("Category", "Filename", "Extension", "Folder", "Size")
-
-        table_frame = tk.Frame(self.root)
-        table_frame.pack(fill="both", expand=True, padx=20, pady=10)
-
-        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings")
-
-        widths = {
-            "Category": 180,
-            "Filename": 300,
-            "Extension": 90,
-            "Folder": 350,
-            "Size": 100,
-        }
-
-        for column in columns:
-
-            self.tree.heading(column, text=column)
-
-            self.tree.column(column, width=widths[column], anchor="w")
-
-        scrollbar = ttk.Scrollbar(
-            table_frame, orient="vertical", command=self.tree.yview
-        )
-
-        self.tree.configure(yscrollcommand=scrollbar.set)
-
-        scrollbar.pack(side="right", fill="y")
-
-        self.tree.pack(fill="both", expand=True)
-
-        # Status bar
-
-        self.status = tk.StringVar()
-        self.status.set("Ready")
-
-        status_label = tk.Label(
-            self.root, textvariable=self.status, anchor="w", relief="sunken"
-        )
-
-        status_label.pack(fill="x", side="bottom")
-
-    # --------------------------------------------------
-    # PROJECT SELECTION
-    # --------------------------------------------------
-
-    def select_project(self):
-
-        path = filedialog.askopenfilename(
-            title="Select Project ZIP", filetypes=[("ZIP Archives", "*.zip")]
-        )
-
-        if not path:
-            return
-
-        self.zip_path = path
-        self.documents = []
-
+    def select(self):
+        path = filedialog.askopenfilename(filetypes=[('ZIP archives', '*.zip')])
+        if not path: return
+        self.path = Path(path)
+        self.rows = []
         self.tree.delete(*self.tree.get_children())
+        self.label.configure(text=str(self.path))
+        self.status.set('Ready to analyze.')
 
-        self.project_label.config(text=os.path.basename(path))
-
-        self.status.set("Project selected. Ready to analyze.")
-
-    # --------------------------------------------------
-    # DOCUMENT CLASSIFICATION
-    # --------------------------------------------------
-
-    def classify_document(self, filename):
-
-        name = filename.lower()
-
-        if "packing list" in name:
-            return "Packing List"
-
-        if "placement" in name and "drj" in name:
-            return "DRJ Placement Diagram"
-
-        if "hsg" in name:
-            return "HSG"
-
-        if "order" in name and "spec" in name:
-            return "Order Specifications"
-
-        if re.search(r"(?:^|[-_ ])c\.pdf$", name):
-            return "C Plans"
-
-        if "drj" in name or "sealed" in name or "unsealed" in name:
-            return "DRJ / Engineering"
-
-        if "check list" in name or "checklist" in name:
-            return "Checklist"
-
-        return "Other Document"
-
-    # --------------------------------------------------
-    # PROJECT ANALYSIS
-    # --------------------------------------------------
-
-    def analyze_project(self):
-
-        if not self.zip_path:
-
-            messagebox.showwarning("No Project", "Please select a project ZIP file.")
-
+    def scan(self):
+        if not self.path:
+            messagebox.showwarning('Select ZIP', 'Select a project ZIP first.')
             return
+        self.scan_btn.configure(state='disabled')
+        self.status.set('Scanning archive and checking duplicates...')
+        def worker():
+            try:
+                rows = analyze_zip(self.path)
+                self.root.after(0, lambda: self.finish(rows, None))
+            except Exception as exc:
+                msg = str(exc)
+                self.root.after(0, lambda: self.finish(None, msg))
+        threading.Thread(target=worker, daemon=True).start()
 
-        self.documents = []
-
+    def finish(self, rows, error):
+        self.scan_btn.configure(state='normal')
+        if error:
+            self.status.set('Analysis failed.')
+            messagebox.showerror('Analysis error', error)
+            return
+        self.rows = rows
         self.tree.delete(*self.tree.get_children())
+        for r in rows:
+            self.tree.insert('', 'end', values=[r[k] for k in ('Category', 'Level', 'Stage', 'Filename', 'Folder', 'Document Status', 'Duplicate Status')])
+        self.status.set(f'{len(rows)} files inventoried. Review flags before using documents for design.')
 
-        try:
-
-            with zipfile.ZipFile(self.zip_path, "r") as archive:
-
-                for item in archive.infolist():
-
-                    if item.is_dir():
-                        continue
-
-                    full_path = item.filename.replace("\\", "/")
-
-                    filename = full_path.rsplit("/", 1)[-1]
-
-                    folder = (
-                        full_path.rsplit("/", 1)[0]
-                        if "/" in full_path
-                        else "Project Root"
-                    )
-
-                    extension = Path(filename).suffix.lower()
-
-                    category = self.classify_document(filename)
-
-                    size_kb = round(item.file_size / 1024, 1)
-
-                    document = {
-                        "category": category,
-                        "filename": filename,
-                        "extension": extension,
-                        "folder": folder,
-                        "size": size_kb,
-                        "path": full_path,
-                    }
-
-                    self.documents.append(document)
-
-                    self.tree.insert(
-                        "",
-                        "end",
-                        values=(category, filename, extension, folder, f"{size_kb} KB"),
-                    )
-
-            self.status.set(
-                f"Analysis complete: {len(self.documents)} files identified."
-            )
-
-            messagebox.showinfo(
-                "Analysis Complete", f"Identified {len(self.documents)} project files."
-            )
-
-        except (OSError, zipfile.BadZipFile) as error:
-
-            self.status.set("Analysis failed.")
-
-            messagebox.showerror("Error", f"Unable to analyze project:\n{error}")
-
-    # --------------------------------------------------
-    # EXCEL EXPORT
-    # --------------------------------------------------
-
-    def export_excel(self):
-
-        if not self.documents:
-
-            messagebox.showwarning("No Data", "Please analyze a project first.")
-
+    def export(self):
+        if not self.rows:
+            messagebox.showwarning('No inventory', 'Analyze a ZIP first.')
             return
-
-        project_name = Path(self.zip_path).stem
-
-        output_path = filedialog.asksaveasfilename(
-            title="Save Project Inventory",
-            defaultextension=".xlsx",
-            initialfile=f"{project_name}_DocumentInventory.xlsx",
-            filetypes=[("Excel Workbook", "*.xlsx")],
-        )
-
-        if not output_path:
-            return
-
+        output = filedialog.asksaveasfilename(defaultextension='.xlsx',
+            initialfile=self.path.stem + '_DocumentInventory_v02.xlsx',
+            filetypes=[('Excel workbook', '*.xlsx')])
+        if not output: return
         try:
+            export_workbook(self.rows, output, self.path.name)
+            self.status.set('Exported: ' + output)
+            messagebox.showinfo('Export complete', output)
+        except Exception as exc:
+            messagebox.showerror('Export error', str(exc))
 
-            workbook = Workbook()
-
-            sheet = workbook.active
-            sheet.title = "Document Inventory"
-
-            headers = [
-                "Category",
-                "Filename",
-                "Extension",
-                "Folder",
-                "Size (KB)",
-                "Path Within ZIP",
-            ]
-
-            sheet.append(headers)
-
-            for document in self.documents:
-
-                sheet.append(
-                    [
-                        document["category"],
-                        document["filename"],
-                        document["extension"],
-                        document["folder"],
-                        document["size"],
-                        document["path"],
-                    ]
-                )
-
-            # Format header row
-
-            header_fill = PatternFill(
-                start_color="1F4E78", end_color="1F4E78", fill_type="solid"
-            )
-
-            for cell in sheet[1]:
-
-                cell.fill = header_fill
-
-                cell.font = Font(bold=True, color="FFFFFF")
-
-                cell.alignment = Alignment(horizontal="center")
-
-            # Column widths
-
-            widths = {"A": 25, "B": 45, "C": 15, "D": 50, "E": 15, "F": 75}
-
-            for column, width in widths.items():
-
-                sheet.column_dimensions[column].width = width
-
-            sheet.freeze_panes = "A2"
-
-            sheet.auto_filter.ref = sheet.dimensions
-
-            # Prevent spreadsheet formula injection from filenames
-            for row in sheet.iter_rows(min_row=2):
-                for cell in row:
-                    if isinstance(cell.value, str):
-                        cell.data_type = "s"
-
-            workbook.save(output_path)
-
-            self.status.set("Excel inventory exported successfully.")
-
-            messagebox.showinfo(
-                "Export Complete", f"Inventory saved to:\n{output_path}"
-            )
-
-        except Exception as error:
-
-            messagebox.showerror("Export Error", str(error))
-
-
-# --------------------------------------------------
-# APPLICATION ENTRY POINT
-# --------------------------------------------------
-
-if __name__ == "__main__":
-
+if __name__ == '__main__':
     root = tk.Tk()
-
-    app = StructuralDesignAnalyzer(root)
-
+    App(root)
     root.mainloop()
