@@ -12,7 +12,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-VERSION = '0.5.0'
+VERSION = '0.5.1'
 HEADERS = ['Category', 'Level', 'Stage', 'Filename', 'Folder', 'Extension',
            'Size (KB)', 'Document Status', 'Duplicate Status', 'SHA256', 'Path Within ZIP']
 VOID_PARTS = {'void', 'superseded', 'obsolete', 'archive', 'archived', 'old'}
@@ -140,14 +140,80 @@ HSG_KEYWORDS = ('foundation', 'basement', 'crawl', 'slab', 'floor', 'joist',
 HSG_HEADERS = ['Document', 'Worksheet', 'Label Cell', 'Label', 'Value Cell',
                'Extracted Value', 'Review Status', 'Source Path']
 
+SETUP_HEADERS = ['Category', 'Field / Label', 'Value', 'Worksheet', 'Label Cell',
+                 'Value Cell', 'Confidence', 'Source Document', 'Source Path']
+SETUP_FIELDS = {
+    'Foundation': ('foundation', 'basement', 'crawlspace', 'slab', 'footing'),
+    'Floor Framing': ('floor', 'joist', 'bearing', 'beam', 'girder'),
+    'Wall Framing': ('wall', 'stud', 'sheathing', 'plate', 'header'),
+    'Roof Framing': ('roof', 'truss', 'pitch', 'heel', 'subfascia'),
+    'Openings / Stairs': ('stair', 'window', 'door', 'opening'),
+    'Loads / Codes': ('load', 'snow', 'wind', 'code'),
+    'Project': ('builder', 'county', 'city', 'state', 'job', 'project'),
+    'Special Conditions': ('anchor', 'hold down', 'hold-down', 'special', 'note'),
+}
+
+def setup_category(label):
+    text = label.casefold()
+    for category, terms in SETUP_FIELDS.items():
+        if any(term in text for term in terms):
+            return category
+    return None
+
+def critical_candidates(sheet, filename, source):
+    """Nearby cell candidates; no assumption that label and value are adjacent."""
+    output = []
+    max_row = min(sheet.max_row or 1, 15000)
+    max_col = min(sheet.max_column or 1, 60)
+    # Read a bounded rectangular area once; handles gaps between label/value.
+    grid = [[cell.value for cell in row] for row in sheet.iter_rows(
+        min_row=1, max_row=max_row, max_col=max_col)]
+    for ri, row in enumerate(grid):
+        for ci, label in enumerate(row):
+            if not isinstance(label, str) or not 3 <= len(label.strip()) <= 95:
+                continue
+            category = setup_category(label.strip())
+            if not category:
+                continue
+            candidates = []
+            # Prefer nearest nonempty cell to the right, up to 5 columns away.
+            for delta in range(1, 6):
+                j = ci + delta
+                if j < max_col and grid[ri][j] not in (None, ''):
+                    candidates.append((ri, j, 'Nearby right - review'))
+                    break
+            # Below same column or one column to right is lower confidence.
+            if not candidates and ri + 1 < max_row:
+                for j in (ci, ci + 1):
+                    if j < max_col and grid[ri + 1][j] not in (None, ''):
+                        candidates.append((ri + 1, j, 'Nearby below - review'))
+                        break
+            if not candidates:
+                continue
+            rj, cj, confidence = candidates[0]
+            value = grid[rj][cj]
+            # A nearby label may be mistaken for a value. Keep it flagged.
+            if isinstance(value, str) and setup_category(value):
+                confidence = 'Possible adjacent label - verify'
+            if isinstance(value, str) and len(value) > 600:
+                value = value[:600] + ' [truncated]'
+            from openpyxl.utils import get_column_letter
+            output.append([category, label.strip(), str(value), sheet.title,
+                           f'{get_column_letter(ci+1)}{ri+1}',
+                           f'{get_column_letter(cj+1)}{rj+1}', confidence,
+                           filename, source])
+            if len(output) >= 2500:
+                return output
+    return output
+
 def extract_hsg(path, inventory_rows):
     """Read HSG .xlsm/.xlsx from ZIP; never execute macros or write source."""
-    findings, issues = [], []
+    findings, issues, setup = [], [], []
     candidates = [r for r in inventory_rows if r['Category'] == 'HSG'
                   and r['Extension'] in ('.xlsm', '.xlsx')]
     if not candidates:
         issues.append('No HSG Excel workbook found in scanned folders; HSG PDFs are not parsed in v0.5.')
-        return findings, issues
+        return findings, issues, setup
     with zipfile.ZipFile(path) as archive:
         for entry in candidates:
             source = entry['Path Within ZIP']
@@ -161,6 +227,9 @@ def extract_hsg(path, inventory_rows):
                                      keep_links=False)
                 try:
                     for sheet in book:
+                        if 'critical' in sheet.title.casefold():
+                            setup.extend(critical_candidates(sheet, entry['Filename'], source))
+                            continue
                         if not any(word in sheet.title.casefold() for word in HSG_SHEET_WORDS):
                             continue
                         if sheet.max_row and sheet.max_row > 15000:
@@ -191,14 +260,14 @@ def extract_hsg(path, inventory_rows):
                                                  'Candidate - designer verification required', source])
                                 if len(findings) >= 3000:
                                     issues.append('Reached 3000 extracted entries; remaining cells skipped.')
-                                    return findings, issues
+                                    return findings, issues, setup
                 finally:
                     book.close()
             except Exception as exc:
                 issues.append(source + ': could not read HSG (' + str(exc)[:180] + ')')
     if not findings:
         issues.append('No adjacent labeled values found; layout may use merged or distant fields.')
-    return findings, issues
+    return findings, issues, setup
 
 def format_sheet(ws, widths):
     ws.freeze_panes = 'A2'
@@ -212,7 +281,7 @@ def format_sheet(ws, widths):
         for cell in row:
             if isinstance(cell.value, str): cell.data_type = 's'  # filenames are literal text, not formulas
 
-def export_workbook(rows, output, project_name, findings=None, issues=None):
+def export_workbook(rows, output, project_name, findings=None, issues=None, setup=None):
     wb = Workbook()
     ws = wb.active; ws.title = 'Document Inventory'
     ws.append(HEADERS)
@@ -235,6 +304,10 @@ def export_workbook(rows, output, project_name, findings=None, issues=None):
         subset = [r for r in rows if r['Level'] == level]
         levels.append([level, len(subset), ', '.join(sorted(set(r['Category'] for r in subset)))])
     format_sheet(levels, [18, 15, 100])
+    project_setup = wb.create_sheet('Project Setup Information', 0)
+    project_setup.append(SETUP_HEADERS)
+    for item in (setup or []): project_setup.append(item)
+    format_sheet(project_setup, [23, 46, 60, 27, 16, 16, 36, 35, 85])
     hsg = wb.create_sheet('HSG Findings')
     hsg.append(HSG_HEADERS)
     for finding in (findings or []): hsg.append(finding)
@@ -242,7 +315,8 @@ def export_workbook(rows, output, project_name, findings=None, issues=None):
     review = wb.create_sheet('Extraction Notes')
     review.append(['Review / Limitation'])
     for issue in (issues or ['No extraction warnings reported.']): review.append([issue])
-    review.append(['HSG findings are adjacent-cell candidates only, not confirmed design criteria.'])
+    review.append(['Critical Information uses nearby-cell candidates; verify every value and its source location.'])
+    review.append(['HSG Findings contains secondary Production and Homebuyer Selection candidates.'])
     review.append(['Formula caches may be blank or stale; original HSG is not modified.'])
     review.append(['No PDF or visual plan interpretation in v0.5.'])
     format_sheet(review, [110])
@@ -256,6 +330,7 @@ class App:
         self.path = None
         self.rows = []
         self.findings = []
+        self.setup = []
         self.issues = []
         self.status = tk.StringVar(value='Select a project ZIP to begin.')
         top = ttk.Frame(root, padding=12); top.pack(fill='x')
@@ -285,6 +360,7 @@ class App:
         self.path = Path(path)
         self.rows = []
         self.findings = []
+        self.setup = []
         self.issues = []
         self.tree.delete(*self.tree.get_children())
         self.label.configure(text=str(self.path))
@@ -299,14 +375,14 @@ class App:
         def worker():
             try:
                 rows = analyze_zip(self.path)
-                findings, issues = extract_hsg(self.path, rows)
-                self.root.after(0, lambda: self.finish(rows, None, findings, issues))
+                findings, issues, setup = extract_hsg(self.path, rows)
+                self.root.after(0, lambda: self.finish(rows, None, findings, issues, setup))
             except Exception as exc:
                 msg = str(exc)
                 self.root.after(0, lambda: self.finish(None, msg))
         threading.Thread(target=worker, daemon=True).start()
 
-    def finish(self, rows, error, findings=None, issues=None):
+    def finish(self, rows, error, findings=None, issues=None, setup=None):
         self.scan_btn.configure(state='normal')
         if error:
             self.status.set('Analysis failed.')
@@ -314,22 +390,23 @@ class App:
             return
         self.rows = rows
         self.findings = findings or []
+        self.setup = setup or []
         self.issues = issues or []
         self.tree.delete(*self.tree.get_children())
         for r in rows:
             self.tree.insert('', 'end', values=[r[k] for k in ('Category', 'Level', 'Stage', 'Filename', 'Folder', 'Document Status', 'Duplicate Status')])
-        self.status.set(f'{len(rows)} files inventoried; {len(self.findings)} HSG candidate values. Designer review required.')
+        self.status.set(f'{len(rows)} files; {len(self.setup)} setup candidates; {len(self.findings)} secondary findings. Review required.')
 
     def export(self):
         if not self.rows:
             messagebox.showwarning('No inventory', 'Analyze a ZIP first.')
             return
         output = filedialog.asksaveasfilename(defaultextension='.xlsx',
-            initialfile=self.path.stem + '_ProjectReview_v05.xlsx',
+            initialfile=self.path.stem + '_ProjectReview_v051.xlsx',
             filetypes=[('Excel workbook', '*.xlsx')])
         if not output: return
         try:
-            export_workbook(self.rows, output, self.path.name, self.findings, self.issues)
+            export_workbook(self.rows, output, self.path.name, self.findings, self.issues, self.setup)
             self.status.set('Exported: ' + output)
             messagebox.showinfo('Export complete', output)
         except Exception as exc:
