@@ -17,6 +17,23 @@ HEADERS = ['Category', 'Level', 'Stage', 'Filename', 'Folder', 'Extension',
 VOID_PARTS = {'void', 'superseded', 'obsolete', 'archive', 'archived', 'old'}
 LEVEL_PATTERN = re.compile(r'(?<![A-Z0-9])(SL\d+|F\d+|S\d+|R\d+)(?![A-Z0-9])', re.I)
 
+# Normalize spaces, underscores, hyphens, capitalization and common "Calcs".
+def is_calcs_folder(name):
+    normalized = re.sub(r'[^a-z0-9]', '', name.casefold())
+    return normalized in {'calcs', 'sdcalcs', 'calculations', 'sdcalculations'}
+
+def allowed_path(parts):
+    """parts are relative to the project root, including filename."""
+    folders = parts[:-1]
+    if any(part.casefold() in VOID_PARTS for part in folders):
+        return False
+    if len(folders) <= 1:
+        return True
+    # One additional nested calculation folder under Shop Drawings.
+    return (len(folders) == 2 and
+            re.sub(r'[^a-z0-9]', '', folders[0].casefold()) == 'shopdrawings' and
+            is_calcs_folder(folders[1]))
+
 def classify(filename, folder):
     n = filename.lower()
     stem = Path(n).stem
@@ -30,6 +47,7 @@ def classify(filename, folder):
     if 'drj' in n or 'sealed' in n or 'unsealed' in n: return 'DRJ / Engineering', level, 'Setup / Design'
     if 'check' in n and 'list' in n: return 'Checklist', level, 'Design'
     if 'header' in n or 'beam calc' in n: return 'Header / Beam Calculations', level, 'Design'
+    if any(is_calcs_folder(part) for part in PurePosixPath(folder).parts): return 'Structural Calculations', level, 'Design'
     if 'crew list' in n or 'crew hour' in n: return 'Crew Information', level, 'Production'
     if 'material' in n or 'matsum' in n: return 'Materials / BOM', level, 'Production'
     if 'truss' in n: return 'Truss Documentation', level, 'Design / Production'
@@ -47,10 +65,15 @@ def analyze_zip(path):
     with zipfile.ZipFile(path) as z:
         if z.testzip() is not None:
             raise ValueError('ZIP contains a damaged member. No inventory was generated.')
-        for item in z.infolist():
-            if item.is_dir(): continue
+        files = [i for i in z.infolist() if not i.is_dir()]
+        paths = [PurePosixPath(i.filename.replace('\\', '/')).parts for i in files]
+        # ZIPs created from a project folder usually have a common wrapper directory.
+        wrapper = bool(paths and all(len(parts) >= 2 and parts[0] == paths[0][0] for parts in paths))
+        for item, raw_parts in zip(files, paths):
+            parts = raw_parts[1:] if wrapper else raw_parts
+            if not parts or not allowed_path(parts):
+                continue
             internal = item.filename.replace('\\', '/')
-            parts = PurePosixPath(internal).parts
             filename = parts[-1]
             folder = '/'.join(parts[:-1]) or 'Project Root'
             category, level, stage = classify(filename, folder)
