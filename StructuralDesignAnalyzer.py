@@ -1,5 +1,5 @@
 
-"""Structural Design Project Analyzer v0.6.3: ZIP inventory and HSG workbook extraction."""
+"""Structural Design Project Analyzer v0.6.4: ZIP inventory and HSG workbook extraction."""
 
 import hashlib
 import io
@@ -18,7 +18,7 @@ from openpyxl.formatting.rule import DataBarRule
 from openpyxl.workbook.properties import CalcProperties
 
 
-VERSION = '0.6.3'
+VERSION = '0.6.4'
 
 HEADERS = [
     'Category', 'Level', 'Stage', 'Filename', 'Folder', 'Extension',
@@ -964,7 +964,6 @@ TASKS = {
     'General Setup': [
         'Start new MiTek project: job information, building code settings, level parameters',
         'Draw foundation, bearing centerlines and foundation drops',
-        'Draw SL1 walls, beams and recessed lighting',
         'Draw first-level walls, doors, windows and openings',
         'Add toilets, showers and tubs',
         'Compare foundation with wall layout; note cantilevers',
@@ -1109,9 +1108,9 @@ TASKS = {
 # Upper-level checklists reuse the corresponding 2026 workstream.
 # Designer should mark nonapplicable tasks accordingly.
 TASKS['F2'] = list(TASKS['F1'])
-TASKS['S2'] = list(TASKS['S1'])
+TASKS['S2'] = [task.replace('Create S1 layout and title block', 'Create S2 layout and title block') for task in TASKS['S1']]
 TASKS['R2'] = list(TASKS['R1'])
-TASKS['SL1'] = [TASKS['General Setup'][2]]
+TASKS['SL1'] = ['Draw SL1 walls, beams and recessed lighting']
 
 # ============================================================
 # STRUCTURAL DESIGN WORKBOOK EXPORT
@@ -1863,7 +1862,7 @@ class App:
 
             initialfile=(
                 self.path.stem
-                + '_StructuralDesignWorkbook_v063.xlsx'
+                + '_StructuralDesignWorkbook_v064.xlsx'
             ),
 
             filetypes=[
