@@ -1,4 +1,4 @@
-"""Structural Design Project Analyzer v0.5: ZIP inventory and HSG workbook extraction."""
+"""Structural Design Project Analyzer v0.6.1: ZIP inventory and HSG workbook extraction."""
 import hashlib
 import io
 import re
@@ -9,12 +9,12 @@ from pathlib import Path, PurePosixPath
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
+from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.formatting.rule import DataBarRule
 
-VERSION = '0.6.0'
+VERSION = '0.6.1'
 HEADERS = ['Category', 'Level', 'Stage', 'Filename', 'Folder', 'Extension',
            'Size (KB)', 'Document Status', 'Duplicate Status', 'SHA256', 'Path Within ZIP']
 VOID_PARTS = {'void', 'superseded', 'obsolete', 'archive', 'archived', 'old'}
@@ -162,51 +162,52 @@ def setup_category(label):
             return category
     return None
 
+CRITICAL_FIELDS = [
+    ('Foundation', 'Foundation type', 'G19', 'Foundation Type', ['P19']),
+    ('Foundation', 'Foundation thickness', 'G20', 'Foundation Thickness', ['P20']),
+    ('Foundation', 'Foundation height', 'G21', 'Foundation Height', ['P21']),
+    ('Floor Framing', 'Floor system', 'G37', 'Floor System', ['M37','P37']),
+    ('Wall Framing', 'Wall height', 'G52', 'Wall Heights', ['M52','P52']),
+    ('Openings / Stairs', 'Window height', 'G53', 'Window Height', ['M53','P53']),
+    ('Wall Framing', 'Wall sheathing', 'G59', 'Wall Sheathing', ['P59']),
+    ('Special Notes', 'Foundation notes', 'G30', 'Notes', ['J30']),
+    ('Special Notes', 'Floor notes', 'G45', 'Notes', ['J45']),
+    ('Special Notes', 'Wall notes', 'G66', 'Notes', ['J66']),
+    ('Special Notes', 'Additional wall notes', 'G82', 'Notes', ['J82']),
+    ('Special Notes', 'Other notes', 'G120', 'Notes', ['J120']),
+]
+
+def norm_label(value):
+    return re.sub(r'[^a-z0-9]+', ' ', str(value or '').lower()).strip()
+
 def critical_candidates(sheet, filename, source):
-    """Nearby cell candidates; no assumption that label and value are adjacent."""
-    output = []
-    max_row = min(sheet.max_row or 1, 15000)
-    max_col = min(sheet.max_column or 1, 60)
-    # Read a bounded rectangular area once; handles gaps between label/value.
-    grid = [[cell.value for cell in row] for row in sheet.iter_rows(
-        min_row=1, max_row=max_row, max_col=max_col)]
-    for ri, row in enumerate(grid):
-        for ci, label in enumerate(row):
-            if not isinstance(label, str) or not 3 <= len(label.strip()) <= 95:
+    output=[]
+    for category, field, label_cell, expected, candidates in CRITICAL_FIELDS:
+        actual=norm_label(sheet[label_cell].value)
+        if norm_label(expected) not in actual:
+            output.append([category,field,'',sheet.title,label_cell,'',
+                           'Label mismatch - review',filename,source]);continue
+        values=[(c,str(sheet[c].value).strip()) for c in candidates if sheet[c].value not in (None,'')]
+        if not values:
+            output.append([category,field,'',sheet.title,label_cell,', '.join(candidates),
+                           'Missing / blank',filename,source]);continue
+        address,value=values[0]
+        status='Conflict - review' if len(set(v for _,v in values))>1 else 'Candidate - designer verify'
+        output.append([category,field,value[:800],sheet.title,label_cell,address,status,filename,source])
+    # Deduplicate identical notes without losing their original source coordinates.
+    seen={};deduped=[]
+    for r in output:
+        if r[0]=='Special Notes' and r[2] and r[6]=='Candidate - designer verify':
+            key=norm_label(r[2])
+            if key in seen:
+                existing=deduped[seen[key]]
+                existing[4]+='; '+r[4]
+                existing[5]+='; '+r[5]
+                existing[6]='Consolidated duplicate - designer verify'
                 continue
-            category = setup_category(label.strip())
-            if not category:
-                continue
-            candidates = []
-            # Prefer nearest nonempty cell to the right, up to 5 columns away.
-            for delta in range(1, 6):
-                j = ci + delta
-                if j < max_col and grid[ri][j] not in (None, ''):
-                    candidates.append((ri, j, 'Nearby right - review'))
-                    break
-            # Below same column or one column to right is lower confidence.
-            if not candidates and ri + 1 < max_row:
-                for j in (ci, ci + 1):
-                    if j < max_col and grid[ri + 1][j] not in (None, ''):
-                        candidates.append((ri + 1, j, 'Nearby below - review'))
-                        break
-            if not candidates:
-                continue
-            rj, cj, confidence = candidates[0]
-            value = grid[rj][cj]
-            # A nearby label may be mistaken for a value. Keep it flagged.
-            if isinstance(value, str) and setup_category(value):
-                confidence = 'Possible adjacent label - verify'
-            if isinstance(value, str) and len(value) > 600:
-                value = value[:600] + ' [truncated]'
-            from openpyxl.utils import get_column_letter
-            output.append([category, label.strip(), str(value), sheet.title,
-                           f'{get_column_letter(ci+1)}{ri+1}',
-                           f'{get_column_letter(cj+1)}{rj+1}', confidence,
-                           filename, source])
-            if len(output) >= 2500:
-                return output
-    return output
+            seen[key]=len(deduped)
+        deduped.append(r)
+    return deduped
 
 def extract_hsg(path, inventory_rows):
     """Read HSG .xlsm/.xlsx from ZIP; never execute macros or write source."""
@@ -231,6 +232,16 @@ def extract_hsg(path, inventory_rows):
                     for sheet in book:
                         if 'critical' in sheet.title.casefold():
                             setup.extend(critical_candidates(sheet, entry['Filename'], source))
+                            sheathing=next((r for r in setup if r[1]=='Wall sheathing' and r[8]==source),None)
+                            if sheathing and sheathing[6]=='Missing / blank' and 'Production' in book.sheetnames:
+                                prod=book['Production']
+                                if 'sheathing' in norm_label(prod['I28'].value) and prod['J28'].value not in (None,''):
+                                    sheathing[2]=str(prod['J28'].value)
+                                    sheathing[3]='Production'
+                                    sheathing[4]='I28'
+                                    sheathing[5]='J28'
+                                    sheathing[6]='Secondary Production source - designer verify'
+
                             continue
                         if not any(word in sheet.title.casefold() for word in HSG_SHEET_WORDS):
                             continue
@@ -325,117 +336,77 @@ def export_workbook(rows, output, project_name, findings=None, issues=None, setu
     wb.save(output)
 
 
-# Version 0.6 workbook prototype. Checklist tasks are representative, not a
-# transcription of the approved CHECK LIST-2026.pdf.
+# Prototype checklist only. Replace with the approved 2026 checklist before production use.
 TASKS = {
-    'Basement-Foundation': ['Confirm foundation type and dimensions', 'Review foundation bearing locations',
-                            'Verify foundation notes and connections'],
-    'SL1': ['Review slab or lower structural level requirements', 'Confirm applicable bearing details'],
-    'F1': ['Verify floor loading and design criteria', 'Review joist type, depth and spacing',
-           'Review stair openings, bearings and beams'],
-    'F2': ['Verify second-floor framing requirements', 'Review second-floor bearings and openings'],
-    'S1': ['Verify first-floor wall heights and framing', 'Review headers and wall openings',
-           'Review applicable engineered wall conditions'],
-    'S2': ['Verify second-floor wall heights and framing', 'Review headers and engineered wall conditions'],
-    'R1': ['Verify roof loading and geometry', 'Review truss layout and bearing conditions',
-           'Confirm roof sheathing and subfascia'],
-    'R2': ['Verify additional roof geometry', 'Review additional roof trusses and bearings'],
+ 'Basement-Foundation':['Verify foundation dimensions','Review bearing locations','Review special foundation requirements'],
+ 'SL1':['Review SL1 drawing and bearing details','Verify applicable SL1 requirements'],
+ 'F1':['Verify floor loads','Review joist and beam layout','Review stair openings'],
+ 'F2':['Verify upper floor loads','Review upper floor framing'],
+ 'S1':['Verify wall heights and framing','Review headers','Review engineered wall requirements'],
+ 'S2':['Verify upper wall framing','Review upper wall connections'],
+ 'R1':['Verify roof loads','Review roof geometry and truss bearing','Review roof materials'],
+ 'R2':['Review additional roof requirements','Verify additional roof connections'],
 }
 
-
-def level_for_category(category):
-    return {'Foundation': 'Basement-Foundation', 'Floor Framing': 'F1',
-            'Wall Framing': 'S1', 'Openings / Stairs': 'S1',
-            'Roof Framing': 'R1'}.get(category)
-
-
 def create_design_workbook(rows, output, project_name, findings=None, issues=None, setup=None):
-    """Create editable level worksheets and formula-driven checklist dashboard."""
-    setup = setup or []
-    wb = Workbook()
-    master = wb.active
-    master.title = 'Master Checklist'
-    summary = wb.create_sheet('Project Summary')
-    summary.append(['Project Setup Overview', 'Value'])
-    summary.append(['Source archive', project_name])
-    summary.append(['Purpose', 'Preliminary design setup and progress tracking'])
-    summary.append(['Design criteria', 'Not verified; review approved code/loading sources'])
-    summary.append(['HSG candidate fields', len(setup)])
-    summary.append(['Other documents inventoried', len(rows)])
-    summary.append(['Important', 'AI-extracted values are NOT approved design requirements'])
-    format_sheet(summary, [37, 95])
-    explicit = {r['Level'] for r in rows if r['Level'] != 'General'}
-    # Foundation and first-floor work are common, but not proof of an actual level.
-    levels = ['Basement-Foundation', 'F1', 'S1', 'R1']
-    levels += sorted(x for x in explicit if x in TASKS and x not in levels)
-    # Only include optional levels when identified in document inventory.
-    if 'SL1' in explicit and 'SL1' not in levels: levels.insert(1, 'SL1')
+    setup=setup or []
+    wb=Workbook()
+    master=wb.active;master.title='Master Checklist'
+    summary=wb.create_sheet('Project Summary')
+    for row in [('Field','Value'),('Project ZIP',project_name),('Files scanned',len(rows)),
+                ('HSG mapped fields',len(setup)),('Design criteria','Not verified'),
+                ('Checklist','Prototype tasks only - designer verification required')]:summary.append(row)
+    format_sheet(summary,[34,86])
+    explicit={r['Level'] for r in rows if r['Level'] in TASKS}
+    levels=['Basement-Foundation']+[x for x in ('SL1','F1','F2','S1','S2','R1','R2') if x in explicit]
+    if len(levels)==1:
+        levels+=['F1','S1','R1'] # provisional levels when drawings cannot be classified
+    cat_level={'Foundation':'Basement-Foundation','Floor Framing':'F1','Wall Framing':'S1',
+               'Openings / Stairs':'S1'}
     for level in levels:
-        ws = wb.create_sheet(level)
-        ws.append([level + ' | Project Information', 'Value', 'Source worksheet', 'Source cell', 'Verification'])
-        for row in setup:
-            # v0.5.1 format: category, label, value, worksheet, label cell,
-            # value cell, confidence, document, path
-            if len(row) < 9: continue
-            category, label, value, sheet, label_cell, value_cell, confidence, doc, path = row[:9]
-            if level_for_category(category) == level:
-                ws.append([label, value, doc + ' / ' + sheet, value_cell, confidence])
-        ws.append(['', '', '', '', ''])
-        ws.append(['Design Checklist', 'Status', 'Designer notes', '', ''])
-        header = ws.max_row
-        for task in TASKS[level]:
-            ws.append([task, 'Not Started', '', '', ''])
-        first, last = header + 1, ws.max_row
-        dv = DataValidation(type='list', formula1='"Not Started,In Progress,Complete,Not Applicable"', allow_blank=False)
-        dv.error = 'Select a listed status.'; dv.showErrorMessage = True
-        ws.add_data_validation(dv)
-        dv.add(f'B{first}:B{last}')
-        ws['G1'] = 'Completed'
-        ws['G2'] = f'=COUNTIF(B{first}:B{last},"Complete")'
-        ws['H1'] = 'Applicable'
-        ws['H2'] = f'=COUNTA(A{first}:A{last})-COUNTIF(B{first}:B{last},"Not Applicable")'
-        ws['I1'] = 'Progress'
-        ws['I2'] = '=IF(H2=0,0,G2/H2)'
-        ws['I2'].number_format = '0%'
-        ws.conditional_formatting.add('I2', DataBarRule(start_type='num',start_value=0,end_type='num',end_value=1,color='4F81BD'))
-        format_sheet(ws, [49, 31, 57, 22, 45, 4, 18, 18, 18])
-        ws.freeze_panes = 'B2'
-    master['A1'] = 'Structural Design | Project Progress'
-    master['A2'] = 'Project'; master['B2'] = project_name
-    master['A4'] = 'Overall completion'
-    master['B4'] = '=IF(SUM(C8:C30)=0,0,SUM(B8:B30)/SUM(C8:C30))'
-    master['B4'].number_format = '0%'
+        ws=wb.create_sheet(level)
+        ws.append(['Project information','Value','Source document','Source cell','Review status'])
+        for r in setup:
+            if len(r)>=9 and cat_level.get(r[0])==level:
+                ws.append([r[1],r[2],r[7]+' / '+r[3],r[5],r[6]])
+        ws.append(['','','','',''])
+        ws.append(['Checklist item','Status','Designer notes','',''])
+        first=ws.max_row+1
+        for task in TASKS[level]:ws.append([task,'Not Started','','',''])
+        last=ws.max_row
+        dv=DataValidation(type='list',formula1='"Not Started,In Progress,Complete,Not Applicable"',allow_blank=False)
+        ws.add_data_validation(dv);dv.add(f'B{first}:B{last}')
+        ws['G1']='Complete';ws['H1']='Applicable';ws['I1']='Progress'
+        ws['G2']=f'=COUNTIF(B{first}:B{last},"Complete")'
+        ws['H2']=f'=COUNTA(A{first}:A{last})-COUNTIF(B{first}:B{last},"Not Applicable")'
+        ws['I2']='=IF(H2=0,0,G2/H2)';ws['I2'].number_format='0%'
+        ws.conditional_formatting.add('I2',DataBarRule(start_type='num',start_value=0,end_type='num',end_value=1,color='4F81BD'))
+        format_sheet(ws,[51,33,48,25,47,4,18,18,18])
+    master['A1']='Structural Design Project Progress'
+    master['A2']='Project';master['B2']=project_name
+    master['A4']='Overall completion';master['B4']='=IF(SUM(C8:C30)=0,0,SUM(B8:B30)/SUM(C8:C30))'
+    master['B4'].number_format='0%'
     master.conditional_formatting.add('B4',DataBarRule(start_type='num',start_value=0,end_type='num',end_value=1,color='00A86B'))
-    master['A5'] = 'Completed tasks'; master['B5'] = '=SUM(B8:B30)'
-    master['C5'] = 'Applicable tasks'; master['D5'] = '=SUM(C8:C30)'
-    master.append([])
-    for cell, val in [('A7','Structural level'),('B7','Complete'),('C7','Applicable'),('D7','Progress')]: master[cell] = val
-    for i,level in enumerate(levels,8):
-        master.cell(i,1,level)
-        master.cell(i,2,f"='{level}'!G2")
-        master.cell(i,3,f"='{level}'!H2")
-        master.cell(i,4,f'=IF(C{i}=0,0,B{i}/C{i})')
-        master.cell(i,4).number_format = '0%'
-        master.conditional_formatting.add(f'D{i}',DataBarRule(start_type='num',start_value=0,end_type='num',end_value=1,color='4F81BD'))
-    master['A32'] = 'Note: Only designer-marked Complete tasks count toward progress.'
-    master['A33'] = 'Not Applicable tasks are excluded; In Progress does not count as complete.'
-    master['A34'] = 'Project Setup values are preliminary and must be verified against source documents.'
-    format_sheet(master, [52, 28, 28, 22])
-    master.freeze_panes = 'A8'
-    review = wb.create_sheet('Information Review')
-    review.append(['Category','Field','Value','Status / Confidence','Source document','Source location'])
+    for col,value in enumerate(['Level','Complete','Applicable','Progress'],1):master.cell(7,col,value)
+    for index,level in enumerate(levels,8):
+        master.cell(index,1,level)
+        master.cell(index,2,f"='{level}'!G2")
+        master.cell(index,3,f"='{level}'!H2")
+        master.cell(index,4,f'=IF(C{index}=0,0,B{index}/C{index})')
+        master.cell(index,4).number_format='0%'
+        master.conditional_formatting.add(f'D{index}',DataBarRule(start_type='num',start_value=0,end_type='num',end_value=1,color='4F81BD'))
+    master['A32']='Checklist progress reflects designer-marked tasks, not AI extraction.'
+    format_sheet(master,[52,25,25,25])
+    review=wb.create_sheet('Information Review')
+    review.append(['Category','Field','Value','Review status','Source document','Source cell'])
     for r in setup:
-        if len(r) >= 9:
-            review.append([r[0],r[1],r[2],r[6],r[7],str(r[3])+'!'+str(r[5])])
-    for note in (issues or []): review.append(['Extraction Note','', '', note, '', ''])
-    review.append(['Missing inputs','Building codes and loads','', 'Not yet extracted or verified','',''])
-    review.append(['Missing inputs','C plans and DRJ structural conditions','', 'Not yet extracted or verified','',''])
-    format_sheet(review,[25,45,52,55,38,30])
-    inv = wb.create_sheet('Document Inventory')
-    inv.append(HEADERS)
-    for r in rows: inv.append([r[h] for h in HEADERS])
-    format_sheet(inv,[27,15,25,48,50,15,16,36,42,65,85])
-    wb.calculation.fullCalcOnLoad = True
+        if len(r)>=9:review.append([r[0],r[1],r[2],r[6],r[7]+' / '+r[3],r[5]])
+    for issue in issues or []:review.append(['Extraction warning','','',issue,'',''])
+    review.append(['Not processed','C plans and DRJ','','Requires future extraction','',''])
+    format_sheet(review,[25,45,55,50,48,30])
+    inventory=wb.create_sheet('Document Inventory');inventory.append(HEADERS)
+    for r in rows:inventory.append([r[h] for h in HEADERS])
+    format_sheet(inventory,[28,15,24,45,55,15,15,36,45,65,85])
     wb.save(output)
 
 class App:
@@ -518,7 +489,7 @@ class App:
             messagebox.showwarning('No inventory', 'Analyze a ZIP first.')
             return
         output = filedialog.asksaveasfilename(defaultextension='.xlsx',
-            initialfile=self.path.stem + '_StructuralDesignWorkbook_v06.xlsx',
+            initialfile=self.path.stem + '_StructuralDesignWorkbook_v061.xlsx',
             filetypes=[('Excel workbook', '*.xlsx')])
         if not output: return
         try:
