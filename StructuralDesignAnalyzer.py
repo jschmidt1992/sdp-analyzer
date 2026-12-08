@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from hsg_field_mapping_v052 import extract_hsg_setup_from_zip
 
 VERSION = '0.5.1'
 HEADERS = ['Category', 'Level', 'Stage', 'Filename', 'Folder', 'Extension',
