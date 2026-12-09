@@ -118,14 +118,54 @@ class FlexibleImportTests(unittest.TestCase):
         self.assertEqual([r[2] for r in setup if r[1] == 'Foundation type'], ['First', 'Second'])
         self.assertEqual(len({r[8] for r in setup if r[1] == 'Foundation type'}), 2)
 
+    
     def test_backslash_zip_member(self):
-        archive = self.base / 'project.zip'
-        with zipfile.ZipFile(archive, 'w') as z:
-            z.writestr('Project\\Contract & Job Info\\HSG.xlsx', hsg_bytes())
+        archive = self.base / "project.zip"
+        member_name = "Project\\Contract & Job Info\\HSG.xlsx"
+
+        # Explicitly preserve backslashes in the test fixture,
+        # regardless of the operating system running the test.
+
+        info = zipfile.ZipInfo(member_name)
+        info.filename = member_name
+        info.orig_filename = member_name
+
+        with zipfile.ZipFile(archive, "w") as z:
+
+            z.writestr(info, hsg_bytes())
+
+        # Verify that the test archive contains the intended
+        # nonstandard member path.
+
+        with zipfile.ZipFile(archive, "r") as z:
+
+            self.assertEqual(
+                z.infolist()[0].filename,
+                member_name,
+            )
+
+        # Verify that the analyzer preserves the member name.
+
         rows = analyze_zip(archive)
-        self.assertEqual(rows[0]['Path Within ZIP'], 'Project\\Contract & Job Info\\HSG.xlsx')
+
+        self.assertEqual(len(rows), 1)
+
+        self.assertEqual(
+            rows[0]["Path Within ZIP"],
+            member_name,
+        )
+
+        # Verify that HSG extraction can retrieve the member.
+
         _, _, setup = extract_hsg(archive, rows)
-        self.assertTrue(any(r[1] == 'Foundation type' and r[2] == 'Basement' for r in setup))
+
+        self.assertTrue(
+            any(
+                row[1] == "Foundation type"
+                and row[2] == "Basement"
+                for row in setup
+            )
+        )
 
     def test_local_hsg_and_fallback(self):
         file = self.base / '28113 - HSG.xlsm'
