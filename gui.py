@@ -227,11 +227,6 @@ class App:
             mode="indeterminate",
         )
 
-        self.activity_bar.pack(
-            fill="x",
-            pady=(3, 5),
-        )
-
         self.detail_label = ttk.Label(
             panel,
             textvariable=self.detail,
@@ -356,6 +351,7 @@ class App:
 
         self.clear_inventory()
 
+    
     def set_busy(self, busy):
 
         self.busy = busy
@@ -385,10 +381,22 @@ class App:
         )
 
         if busy:
+
+            # Display the animated activity indicator.
+            self.activity_bar.pack(
+                fill="x",
+                pady=(3, 5),
+                before=self.detail_label,
+            )
+
             self.activity_bar.start(15)
+
         else:
+
+            # Stop and hide the activity indicator.
             self.activity_bar.stop()
             self.activity_bar.configure(value=0)
+            self.activity_bar.pack_forget()
 
     def update_progress(
         self,
