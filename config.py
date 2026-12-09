@@ -1,6 +1,6 @@
 """Central configuration for the Structural Design Project Analyzer."""
 
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 APP_NAME = "Structural Design Project Analyzer"
 APP_TITLE = f"{APP_NAME} v{VERSION}"
 WINDOW_SIZE = "1250x760"

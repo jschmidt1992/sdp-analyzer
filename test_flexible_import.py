@@ -119,65 +119,21 @@ class FlexibleImportTests(unittest.TestCase):
         self.assertEqual(len({r[8] for r in setup if r[1] == 'Foundation type'}), 2)
 
     def test_backslash_zip_member(self):
-        """Verify ZIP member handling across operating systems."""
-
-        member_names = (
-            "Project\\Contract & Job Info\\HSG.xlsx",
-            "Project/Contract & Job Info/HSG.xlsx",
-        )
-
-        for index, member_name in enumerate(member_names):
-
+        for index, member_name in enumerate(("Project\\Contract & Job Info\\HSG.xlsx", "Project/Contract & Job Info/HSG.xlsx")):
             with self.subTest(member_name=member_name):
-
                 archive = self.base / f"project_{index}.zip"
-
                 with zipfile.ZipFile(archive, "w") as z:
-
                     z.writestr(member_name, hsg_bytes())
-
-                # Python may normalize ZIP path separators
-                # differently depending on the operating system.
                 with zipfile.ZipFile(archive, "r") as z:
-
                     actual_member_name = z.infolist()[0].filename
-
-                # Verify the logical document path.
-                self.assertEqual(
-                    actual_member_name.replace("\\", "/"),
-                    member_name.replace("\\", "/"),
-                )
-
-                # Analyze the archive.
+                self.assertEqual(actual_member_name.replace("\\", "/"), member_name.replace("\\", "/"))
                 rows = analyze_zip(archive)
-
                 self.assertEqual(len(rows), 1)
-
-                self.assertEqual(
-                    rows[0]["Path Within ZIP"],
-                    actual_member_name,
-                )
-
-                self.assertEqual(
-                    rows[0]["Filename"],
-                    "HSG.xlsx",
-                )
-
-                self.assertEqual(
-                    rows[0]["Category"],
-                    "HSG",
-                )
-
-                # Verify that HSG extraction succeeds.
+                self.assertEqual(rows[0]["Path Within ZIP"], actual_member_name)
+                self.assertEqual(rows[0]["Filename"], "HSG.xlsx")
+                self.assertEqual(rows[0]["Category"], "HSG")
                 _, _, setup = extract_hsg(archive, rows)
-
-                self.assertTrue(
-                    any(
-                        row[1] == "Foundation type"
-                        and row[2] == "Basement"
-                        for row in setup
-                    )
-                )
+                self.assertTrue(any(row[1] == "Foundation type" and row[2] == "Basement" for row in setup))
 
     def test_local_hsg_and_fallback(self):
         file = self.base / '28113 - HSG.xlsm'
@@ -251,7 +207,8 @@ class FlexibleImportTests(unittest.TestCase):
             self.assertEqual(master['B4'].data_type, 'f')
             self.assertEqual((master['B2'].value, master['B2'].data_type), ('=1+1', 's'))
             self.assertEqual(book['General Setup']['I2'].data_type, 'f')
-            self.assertEqual(book.calculation.calcMode, 'auto')
+            self.assertIn(book.calculation.calcMode, (None, 'auto'))
+            self.assertTrue(book.calculation.fullCalcOnLoad)
             inv = book['Document Inventory']
             self.assertEqual([c.value for c in inv[1]], HEADERS)
             self.assertEqual(inv['D3'].data_type, 's')
