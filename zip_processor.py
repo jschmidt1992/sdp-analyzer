@@ -8,16 +8,19 @@ import zipfile
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
-from config import VOID_PARTS
-from document_classifier import classify, is_calcs_folder
+from config import (
+    VOID_PARTS,
+    HASH_BLOCK_SIZE,
+)
+
+from document_classifier import (
+    classify,
+    is_calcs_folder,
+)
 
 
 def allowed_path(parts):
-    """
-    Determine whether a file is inside an allowed project folder.
-
-    Parts are relative to the project root, including the filename.
-    """
+    """Determine whether a file is inside an allowed project folder."""
 
     folders = parts[:-1]
 
@@ -30,8 +33,6 @@ def allowed_path(parts):
     if len(folders) <= 1:
         return True
 
-    # Allow an additional calculation folder under Shop Drawings.
-
     return (
         len(folders) == 2
         and re.sub(
@@ -43,19 +44,33 @@ def allowed_path(parts):
     )
 
 
-def analyze_zip(path):
-    """Scan a ZIP archive without extracting files to disk."""
+def analyze_zip(
+    path,
+    progress_callback=None,
+    check_cancelled=None,
+):
+    """Scan and hash included ZIP members in one pass."""
 
     rows = []
     hashes = defaultdict(list)
 
-    with zipfile.ZipFile(path) as archive:
+    def check():
 
-        if archive.testzip() is not None:
-            raise ValueError(
-                "ZIP contains a damaged member. "
-                "No inventory was generated."
+        if check_cancelled is not None:
+            check_cancelled()
+
+    def report(fraction, detail):
+
+        if progress_callback is not None:
+
+            progress_callback(
+                max(0.0, min(1.0, fraction)),
+                detail,
             )
+
+    check()
+
+    with zipfile.ZipFile(path) as archive:
 
         files = [
             item
@@ -70,8 +85,6 @@ def analyze_zip(path):
             for item in files
         ]
 
-        # Detect a common project wrapper directory.
-
         wrapper = bool(
             paths and all(
                 len(parts) >= 2
@@ -80,14 +93,40 @@ def analyze_zip(path):
             )
         )
 
+        included = []
+
         for item, raw_parts in zip(files, paths):
+
+            check()
 
             parts = raw_parts[1:] if wrapper else raw_parts
 
-            if not parts or not allowed_path(parts):
-                continue
+            if parts and allowed_path(parts):
 
-            internal = item.filename.replace("\\", "/")
+                included.append((item, parts))
+
+        total_files = len(included)
+
+        total_bytes = sum(
+            max(1, item.file_size)
+            for item, _ in included
+        )
+
+        processed_bytes = 0
+
+        report(
+            0,
+            f"{total_files} included files; "
+            f"{len(files) - total_files} excluded.",
+        )
+
+        for file_number, (item, parts) in enumerate(
+            included,
+            1,
+        ):
+
+            check()
+
             filename = parts[-1]
 
             folder = (
@@ -101,23 +140,63 @@ def analyze_zip(path):
             )
 
             void = bool(
-                set(x.lower() for x in parts[:-1])
-                & VOID_PARTS
+                set(
+                    part.casefold()
+                    for part in parts[:-1]
+                ) & VOID_PARTS
             )
 
-            # Calculate a content hash without extracting the file.
+            detail = (
+                f"File {file_number}/{total_files}: "
+                f"{filename}"
+            )
 
-            h = hashlib.sha256()
+            report(
+                processed_bytes / max(1, total_bytes),
+                detail,
+            )
 
-            with archive.open(item) as src:
+            digest_builder = hashlib.sha256()
 
-                for block in iter(
-                    lambda: src.read(1024 * 1024),
-                    b"",
-                ):
-                    h.update(block)
+            file_bytes = 0
 
-            digest = h.hexdigest()
+            try:
+
+                with archive.open(item) as src:
+
+                    while True:
+
+                        check()
+
+                        block = src.read(HASH_BLOCK_SIZE)
+
+                        if not block:
+                            break
+
+                        digest_builder.update(block)
+
+                        block_size = len(block)
+
+                        file_bytes += block_size
+                        processed_bytes += block_size
+
+                        report(
+                            processed_bytes
+                            / max(1, total_bytes),
+                            detail,
+                        )
+
+            except zipfile.BadZipFile as exc:
+
+                raise ValueError(
+                    f"Damaged ZIP member: {filename}. "
+                    f"{exc}"
+                ) from exc
+
+            if file_bytes == 0:
+                processed_bytes += 1
+
+            digest = digest_builder.hexdigest()
 
             index = len(rows)
 
@@ -138,38 +217,47 @@ def analyze_zip(path):
                 ),
                 "Duplicate Status": "",
                 "SHA256": digest,
-                "Path Within ZIP": internal,
+
+                # Preserve the original ZIP member name so that
+                # the HSG extractor can retrieve the same member.
+                "Path Within ZIP": item.filename,
             })
 
-    # Identify files containing identical content.
+    # Identify files with identical contents.
 
     for indices in hashes.values():
 
+        check()
+
         if len(indices) > 1:
 
-            for index in indices:
-
-                rows[index]["Duplicate Status"] = (
-                    f"Identical content ({len(indices)} copies)"
-                )
+            status = (
+                f"Identical content ({len(indices)} copies)"
+            )
 
         else:
 
-            rows[indices[0]]["Duplicate Status"] = (
-                "Unique content"
-            )
+            status = "Unique content"
 
-    # Identify same-name files with different content.
+        for index in indices:
+
+            rows[index]["Duplicate Status"] = status
+
+    # Identify same-name documents with different contents.
 
     by_name = defaultdict(set)
 
     for row in rows:
+
+        check()
 
         by_name[
             row["Filename"].lower()
         ].add(row["SHA256"])
 
     for row in rows:
+
+        check()
 
         if len(
             by_name[row["Filename"].lower()]
@@ -178,5 +266,10 @@ def analyze_zip(path):
             row["Duplicate Status"] += (
                 "; same name, different content"
             )
+
+    report(
+        1.0,
+        f"Completed inventory of {len(rows)} documents.",
+    )
 
     return rows

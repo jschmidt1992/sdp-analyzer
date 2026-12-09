@@ -1,8 +1,11 @@
+
 name: Build Structural Design Analyzer
 
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+  pull_request:
     branches: [main]
 
 jobs:
@@ -24,9 +27,13 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install pyinstaller
 
+      - name: Run regression tests
+        run: |
+          python -m unittest discover -v
+
       - name: Build Windows executable
         run: |
-          python -m PyInstaller --onefile --windowed --name StructuralDesignAnalyzer StructuralDesignAnalyzer.py
+          python -m PyInstaller --clean --noconfirm --onefile --windowed --name StructuralDesignAnalyzer StructuralDesignAnalyzer.py
 
       - name: Upload executable
         uses: actions/upload-artifact@v4
