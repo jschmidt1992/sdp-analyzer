@@ -6,6 +6,7 @@ from openpyxl import load_workbook
 from config import (MAX_HSG_FILE_SIZE, MAX_HSG_ROWS, MAX_HSG_COLUMNS,
                     MAX_HSG_FINDINGS, HASH_BLOCK_SIZE)
 from document_source import AnalysisCancelled, DocumentReader, document_from_row
+from project_information import extract_project_information
 from field_mappings import (CRITICAL_FIELDS, HSG_SHEET_WORDS, HSG_KEYWORDS,
                             WALL_SHEATHING_FALLBACK, norm_label)
 
@@ -123,6 +124,7 @@ def extract_hsg(path, inventory_rows, progress_callback=None, check_cancelled=No
                     book = load_workbook(buffer, read_only=True, data_only=True,
                                          keep_links=False)
                     try:
+                        project_records = extract_project_information(book, filename, source, check)
                         total_sheets = max(1, len(book.worksheets))
                         for sheet_index, sheet in enumerate(book.worksheets):
                             check()
@@ -172,10 +174,12 @@ def extract_hsg(path, inventory_rows, progress_callback=None, check_cancelled=No
                                     if len(findings) >= MAX_HSG_FINDINGS:
                                         issues.append(f'Reached {MAX_HSG_FINDINGS} extracted entries; remaining cells skipped.')
                                         report(1.0, 'HSG extraction limit reached.')
+                                        setup.extend(project_records)
                                         return findings, issues, setup
                             report(sheet_end, detail)
                     finally:
                         book.close()
+                    setup.extend(project_records)
             except AnalysisCancelled:
                 raise
             except Exception as exc:

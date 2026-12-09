@@ -4,12 +4,21 @@ import re
 from pathlib import Path
 
 
-def suggest_project_name(sources, rows=()):
+def suggest_project_name(sources, rows=(), setup=()):
     """Suggest a number only if there is one unambiguous leading number."""
     names = [Path(source['path']).name for source in sources]
     names.extend(row.get('Filename', '') for row in rows)
     numbers = {match.group(1) for name in names
                if (match := re.match(r'^(\d{4,})(?=$|[\s_.-])', name))}
+    from project_information import summarize_project_information
+    entry = summarize_project_information(setup)['HSG project number']
+    hsg_number = entry['value']
+    if entry['status'].startswith('Conflict'):
+        return ''
+    if hsg_number and re.fullmatch(r'\d{4,}', hsg_number):
+        if numbers and numbers != {hsg_number}:
+            return ''
+        return hsg_number
     if len(numbers) == 1:
         return next(iter(numbers))
     if len(numbers) > 1:

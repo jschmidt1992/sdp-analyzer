@@ -3,6 +3,7 @@ import re
 from checklist import get_tasks, get_setup_level
 from workbook_styles import (configure_sheet, heading, safe_write, merged_text,
                              internal_link, wrapped_height, data_bar, STEEL, TEAL)
+from project_information import project_heading, identity_formula
 from workbook_formulas import level_formulas, task_state
 
 LEVEL_TITLES = {
@@ -67,23 +68,28 @@ def information_table(ws, row, records, styles, empty_message):
         safe_write(ws, row, 1, item[2], fmt)
         ws.insert_checkbox(row, 2, False, styles.checks[parity])
         safe_write(ws, row, 3, '', fmt)
-        safe_write(ws, row, 4, item[6], styles.warning)
+        pending = str(item[6]).startswith(('Missing / blank','Pending'))
+        safe_write(ws, row, 4, 'Pending - not populated' if pending else item[6], fmt if pending else styles.warning)
         safe_write(ws, row, 5, item[5], fmt)
         merged_text(ws, row, 6, row, 8, source, fmt)
         ws.set_row(row, wrapped_height([item[1], item[2], item[6], item[5], source],
                                        [20, 54, 30, 19, 43], 38))
         row += 1
     ws.conditional_format(first, 0, row - 1, 8, {'type': 'formula',
-                          'criteria': f'=$C{first+1}=TRUE', 'format': styles.reviewed_cf})
+                          'criteria': f'=AND($C{first+1}=TRUE,$B{first+1}<>"")', 'format': styles.reviewed_cf})
+    ws.conditional_format(first, 0, row - 1, 8, {'type': 'formula',
+                          'criteria': f'=AND($C{first+1}=TRUE,$B{first+1}="")', 'format': styles.conflict_cf})
     return row
 
 
-def create_level_sheet(wb, styles, level, project_name, setup):
+def create_level_sheet(wb, styles, level, project_name, setup, info=None):
+    identity = project_heading(project_name, info or {})
     ws = wb.add_worksheet(level)
-    configure_sheet(ws, project_name, WIDTHS, TEAL if level not in ('General Setup', 'Final Paperwork') else STEEL, wide=True)
+    configure_sheet(ws, identity, WIDTHS, TEAL if level not in ('General Setup', 'Final Paperwork') else STEEL, wide=True)
     merged_text(ws, 0, 0, 0, 5, workstream_title(level), styles.title)
     ws.set_row(0, 38)
-    merged_text(ws, 1, 0, 1, 5, f'PROJECT {project_name}  |  DESIGN & VERIFICATION', styles.subtitle)
+    merged_text(ws, 1, 0, 1, 5, f'PROJECT {identity}  |  DESIGN & VERIFICATION', styles.subtitle)
+    ws.write_formula(1,0,identity_formula("'Master Checklist'!B2", 'PROJECT ', '  |  DESIGN & VERIFICATION'),styles.subtitle,f'PROJECT {identity}  |  DESIGN & VERIFICATION')
     ws.set_row(1, 34)
     # Stable summary cells G2:H2:I2 retained for existing integrations.
     for col, label in enumerate(('Complete', 'Applicable', 'Progress'), 6):

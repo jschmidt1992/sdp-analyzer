@@ -10,6 +10,7 @@ import xlsxwriter
 from xlsxwriter.worksheet import Worksheet
 
 from checklist import get_project_levels
+from project_information import summarize_project_information
 from workbook_styles import Styles
 from workbook_dashboard import populate_dashboard
 from workbook_checklist import create_level_sheet
@@ -45,15 +46,16 @@ def create_design_workbook(rows, output, project_name, findings=None, issues=Non
     """Generate the professional checklist workbook with clickable Boolean cells."""
     rows, findings, issues, setup = list(rows), list(findings or []), list(issues or []), list(setup or [])
     def populate(wb, styles):
+        info = summarize_project_information(setup)
         dashboard = wb.add_worksheet('Master Checklist')
         create_project_summary(wb, styles, rows, project_name, setup)
-        streams = [create_level_sheet(wb, styles, level, project_name, setup)
+        streams = [create_level_sheet(wb, styles, level, project_name, setup, info)
                    for level in get_project_levels(rows)]
         create_information_review(wb, styles, setup, issues, project_name)
         create_inventory(wb, styles, rows, project_name)
         if findings:
             create_hsg_findings(wb, styles, findings, project_name)
-        populate_dashboard(dashboard, styles, project_name, streams, rows, bool(findings))
+        populate_dashboard(dashboard, styles, project_name, streams, rows, bool(findings), info)
     _generate(output, project_name, populate)
 
 

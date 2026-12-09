@@ -228,7 +228,7 @@ class App:
 
     def update_project_suggestion(self, rows=()):
         current = self.project_name.get().strip()
-        suggested = suggest_project_name(self.sources, rows)
+        suggested = suggest_project_name(self.sources, rows, self.setup)
         # Never overwrite a manually supplied project number/name.
         if not current or current == self.auto_project_name:
             self.project_name.set(suggested)
@@ -490,7 +490,7 @@ class App:
         self.update_elapsed()
         self.update_progress(100, 'Analysis complete',
                              f'{total} documents analyzed. Review extracted information before use.')
-        self.status.set(f'{total} files; {len(self.setup)} setup candidates; '
+        self.status.set(f'{total} files; {len(self.setup)} mapped records; '
                         f'{len(self.findings)} secondary findings; {len(self.issues)} review warnings.')
         self.cancelling = False
         self.set_busy(False)

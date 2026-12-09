@@ -1,14 +1,18 @@
 """Master Checklist: a navigation hub and live project progress dashboard."""
 from workbook_styles import (configure_sheet, safe_write, merged_text, heading,
                              internal_link, data_bar, NAVY)
+from project_information import project_heading, identity_formula, location_formula
 from workbook_formulas import level_ref, overall_progress
 from workbook_checklist import workstream_title
 
 
-def populate_dashboard(ws, styles, project_name, workstreams, rows, has_findings):
-    configure_sheet(ws, project_name, [31, 15, 18, 17, 16, 14, 15, 13, 22], NAVY)
-    merged_text(ws, 0, 0, 0, 8, 'STRUCTURAL DESIGN & VERIFICATION  |  PROJECT DASHBOARD', styles.title)
-    ws.set_row(0, 43)
+def populate_dashboard(ws, styles, project_name, workstreams, rows, has_findings, info=None):
+    info = info or {}
+    identity = project_heading(project_name, info)
+    configure_sheet(ws, identity, [31, 15, 18, 17, 16, 14, 15, 13, 22], NAVY)
+    merged_text(ws, 0, 0, 0, 8, f'STRUCTURAL DESIGN | {identity}', styles.title)
+    ws.write_formula(0,0,identity_formula('B2','STRUCTURAL DESIGN | '),styles.title,f'STRUCTURAL DESIGN | {identity}')
+    ws.set_row(0, 48)
     safe_write(ws, 1, 0, 'Project number / name', styles.label)
     merged_text(ws, 1, 1, 1, 3, project_name, styles.edit)
     safe_write(ws, 1, 4, 'Designer', styles.label)
@@ -67,6 +71,11 @@ def populate_dashboard(ws, styles, project_name, workstreams, rows, has_findings
     merged_text(ws, row, 0, row, 8, '02  PROJECT INFORMATION & SOURCE DOCUMENTS', styles.section)
     ws.set_row(row, 26)
     row += 1
+    location = ' | '.join(info.get(key, {}).get('value','') for key in ('Project address','City / State / ZIP','County') if info.get(key, {}).get('value'))
+    location = 'Location: ' + (location or 'Pending')
+    merged_text(ws,row,0,row,8,location,styles.rows[row%2])
+    ws.write_formula(row,0,location_formula(),styles.rows[row%2],location)
+    ws.set_row(row,30); row += 1
     reports = [('Project Summary','Project metadata and document totals'),
                ('Information Review','Mapped fields, source references and warnings'),
                ('Document Inventory','Imported documents, source paths and duplicate review')]

@@ -1,6 +1,7 @@
 """Formatted source reports. Existing header row and column positions are retained."""
 from collections import Counter
 from config import HEADERS
+from project_information import PROJECT_FIELDS, summarize_project_information, project_heading, identity_formula
 from field_mappings import HSG_HEADERS, SETUP_HEADERS
 from workbook_styles import (configure_sheet, safe_write, heading, wrapped_height,
                              internal_link, NAVY, STEEL, GRAY)
@@ -17,7 +18,8 @@ def report(wb, styles, name, headers, records, widths, project_name,
     for idx, record in enumerate(records, 1):
         values = list(record)
         for col, value in enumerate(values[:len(headers)]):
-            fmt = styles.warning if col in warning_columns and value else styles.rows[(idx-1)%2]
+            pending = str(value).startswith(('Pending', 'Missing / blank', 'Not available', 'Source worksheet unavailable'))
+            fmt = styles.warning if col in warning_columns and value and not pending else styles.rows[(idx-1)%2]
             safe_write(ws, idx, col, value, fmt)
         ws.set_row(idx, wrapped_height(values, widths, 27))
     last = len(records)
@@ -46,13 +48,73 @@ def source_counts(rows):
 
 
 def create_project_summary(wb, styles, rows, project_name, setup, dashboard=True):
-    records = [('Project', project_name), ('Files scanned', len(rows)),
-               ('HSG mapped fields', len(setup)), ('Design criteria', 'Not verified'),
-               ('Checklist', 'CHECK LIST-2026 tasks (grouped by workstream); designer verification required')]
+    """Editable project register; source status is an export-time snapshot."""
+    info = summarize_project_information(setup)
+    ws = wb.add_worksheet('Project Summary')
+    widths = [32, 44, 13, 35, 35, 72]
+    identity = project_heading(project_name, info)
+    configure_sheet(ws, identity, widths, NAVY, wide=True)
+    from workbook_styles import merged_text
+    merged_text(ws, 0, 0, 0, 5, f'PROJECT INFORMATION | {identity}', styles.title)
+    if dashboard:
+        ws.write_formula(0,0,identity_formula("'Master Checklist'!B2", 'PROJECT INFORMATION | '),styles.title,f'PROJECT INFORMATION | {identity}')
+    ws.set_row(0, 48)
+    merged_text(ws, 1, 0, 1, 5, 'Blue fields are editable. Blank information is normal on developing projects. Source status and references reflect this export; recheck and clear Verified whenever a value changes.', styles.small)
+    ws.set_row(1, 36)
+    if dashboard:
+        internal_link(ws, 2, 0, 'Master Checklist', 'Back to dashboard', styles.link)
+    if dashboard:
+        ws.write_formula(2,1,"='Master Checklist'!B2",styles.rows[0],str(project_name))
+    else:
+        safe_write(ws, 2, 1, project_name, styles.edit)
+    safe_write(ws, 2, 2, 'Project stage', styles.label)
+    merged_text(ws, 2, 3, 2, 5, '', styles.edit)
+    ws.set_row(2, 32)
+    row = 4
+    sections = {}
+    for section, field, _, _ in PROJECT_FIELDS:
+        sections.setdefault(section, []).append(field)
+        if field == 'City / State / ZIP':
+            sections[section].extend(('City','State','ZIP code'))
+    for index, (section, fields) in enumerate(sections.items(), 1):
+        merged_text(ws,row,0,row,5,f'{index:02d}  {section.upper()}',styles.section)
+        ws.set_row(row,27); row += 1
+        heading(ws,row,['Field','Value / manual entry','Verified','Source status','Availability guidance','Source reference'],styles)
+        row += 1
+        for field in fields:
+            item = info[field]
+            status = item['status']
+            if field == 'HSG project number' and item['value'] and item['value'] != str(project_name).strip():
+                status = 'Project number differs from export name - review'
+            safe_write(ws,row,0,field,styles.label)
+            safe_write(ws,row,1,item['value'],styles.edit)
+            ws.insert_checkbox(row,2,False,styles.checks[row%2])
+            safe_write(ws,row,3,status,styles.warning if 'review' in status.lower() and 'designer verify' not in status.lower() else styles.rows[row%2])
+            safe_write(ws,row,4,item['guidance'],styles.rows[row%2])
+            safe_write(ws,row,5,item['source'],styles.rows[row%2])
+            ws.set_row(row,wrapped_height([field,item['value'],status,item['guidance'],item['source']],[32,44,35,35,72],32))
+            # Highlight verified fields only when there is an actual value.
+            ws.conditional_format(row,0,row,2,{'type':'formula','criteria':f'=AND($C{row+1}=TRUE,$B{row+1}<>"")','format':styles.reviewed_cf})
+            ws.conditional_format(row,0,row,2,{'type':'formula','criteria':f'=AND($C{row+1}=TRUE,$B{row+1}="")','format':styles.conflict_cf})
+            row += 1
+        row += 1
+    merged_text(ws,row,0,row,5,'06  DESIGN ADMINISTRATION',styles.section); row += 1
+    for field in ('Structural designer','Design reviewer','Design start date','Design completion date'):
+        safe_write(ws,row,0,field,styles.label)
+        safe_write(ws,row,1,'',styles.date if 'date' in field else styles.edit)
+        ws.set_row(row,30); row += 1
+    row += 1
+    merged_text(ws,row,0,row,5,'07  DOCUMENT & DESIGN SUMMARY',styles.section); row += 1
+    records = [('Files scanned',len(rows)),('HSG structural mapped fields',sum(r[0]!='Project Information' for r in setup if len(r)>=9)),('Design criteria','Not independently verified'),('Checklist','CHECK LIST-2026 tasks; designer verification required')]
     records += source_counts(rows)
-    records += [('Files with identical copies', sum('Identical content' in r.get('Duplicate Status','') for r in rows)),
-                ('Files with same-name conflicts', sum('different content' in r.get('Duplicate Status','') for r in rows))]
-    return report(wb, styles, 'Project Summary', ['Field', 'Value'], records, [43, 85], project_name, NAVY, dashboard)
+    records += [('Files with identical copies',sum('Identical content' in r.get('Duplicate Status','') for r in rows)),('Files with same-name conflicts',sum('different content' in r.get('Duplicate Status','') for r in rows))]
+    for field,value in records:
+        safe_write(ws,row,0,field,styles.label)
+        merged_text(ws,row,1,row,5,value,styles.rows[row%2]); ws.set_row(row,27); row += 1
+    ws.freeze_panes(3,1)
+    ws.repeat_rows(0,2)
+    ws.print_area(0,0,row-1,5)
+    return ws
 
 
 def create_inventory(wb, styles, rows, project_name, dashboard=True):
