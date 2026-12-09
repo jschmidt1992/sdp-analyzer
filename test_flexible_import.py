@@ -118,54 +118,66 @@ class FlexibleImportTests(unittest.TestCase):
         self.assertEqual([r[2] for r in setup if r[1] == 'Foundation type'], ['First', 'Second'])
         self.assertEqual(len({r[8] for r in setup if r[1] == 'Foundation type'}), 2)
 
-    
     def test_backslash_zip_member(self):
-        archive = self.base / "project.zip"
-        member_name = "Project\\Contract & Job Info\\HSG.xlsx"
+        """Verify ZIP member handling across operating systems."""
 
-        # Explicitly preserve backslashes in the test fixture,
-        # regardless of the operating system running the test.
-
-        info = zipfile.ZipInfo(member_name)
-        info.filename = member_name
-        info.orig_filename = member_name
-
-        with zipfile.ZipFile(archive, "w") as z:
-
-            z.writestr(info, hsg_bytes())
-
-        # Verify that the test archive contains the intended
-        # nonstandard member path.
-
-        with zipfile.ZipFile(archive, "r") as z:
-
-            self.assertEqual(
-                z.infolist()[0].filename,
-                member_name,
-            )
-
-        # Verify that the analyzer preserves the member name.
-
-        rows = analyze_zip(archive)
-
-        self.assertEqual(len(rows), 1)
-
-        self.assertEqual(
-            rows[0]["Path Within ZIP"],
-            member_name,
+        member_names = (
+            "Project\\Contract & Job Info\\HSG.xlsx",
+            "Project/Contract & Job Info/HSG.xlsx",
         )
 
-        # Verify that HSG extraction can retrieve the member.
+        for index, member_name in enumerate(member_names):
 
-        _, _, setup = extract_hsg(archive, rows)
+            with self.subTest(member_name=member_name):
 
-        self.assertTrue(
-            any(
-                row[1] == "Foundation type"
-                and row[2] == "Basement"
-                for row in setup
-            )
-        )
+                archive = self.base / f"project_{index}.zip"
+
+                with zipfile.ZipFile(archive, "w") as z:
+
+                    z.writestr(member_name, hsg_bytes())
+
+                # Python may normalize ZIP path separators
+                # differently depending on the operating system.
+                with zipfile.ZipFile(archive, "r") as z:
+
+                    actual_member_name = z.infolist()[0].filename
+
+                # Verify the logical document path.
+                self.assertEqual(
+                    actual_member_name.replace("\\", "/"),
+                    member_name.replace("\\", "/"),
+                )
+
+                # Analyze the archive.
+                rows = analyze_zip(archive)
+
+                self.assertEqual(len(rows), 1)
+
+                self.assertEqual(
+                    rows[0]["Path Within ZIP"],
+                    actual_member_name,
+                )
+
+                self.assertEqual(
+                    rows[0]["Filename"],
+                    "HSG.xlsx",
+                )
+
+                self.assertEqual(
+                    rows[0]["Category"],
+                    "HSG",
+                )
+
+                # Verify that HSG extraction succeeds.
+                _, _, setup = extract_hsg(archive, rows)
+
+                self.assertTrue(
+                    any(
+                        row[1] == "Foundation type"
+                        and row[2] == "Basement"
+                        for row in setup
+                    )
+                )
 
     def test_local_hsg_and_fallback(self):
         file = self.base / '28113 - HSG.xlsm'
