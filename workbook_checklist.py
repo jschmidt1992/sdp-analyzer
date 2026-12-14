@@ -126,7 +126,17 @@ def create_level_sheet(wb, styles, level, project_name, setup, info=None):
     for i, task in enumerate(tasks):
         parity = i % 2
         safe_write(ws, row, 0, f'{prefix}-{i+1:02d}', styles.centers[parity])
-        safe_write(ws, row, 1, task, styles.rows[parity])
+        if task.startswith("MANDATORY: "):
+            ws.write_rich_string(
+                row,
+                1,
+                styles.mandatory,
+                "MANDATORY:",
+                task[len("MANDATORY:"):],
+                styles.rows[parity],
+            )
+        else:
+            safe_write(ws, row, 1, task, styles.rows[parity])
         ws.insert_checkbox(row, 2, False, styles.checks[parity])
         ws.insert_checkbox(row, 3, False, styles.checks[parity])
         safe_write(ws, row, 4, '', styles.edits[parity])

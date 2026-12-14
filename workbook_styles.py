@@ -33,6 +33,7 @@ class Styles:
         self.kpi = fmt(bg_color=STRIPE, bold=True, font_size=17, align='center', font_color=NAVY, num_format='0')
         self.kpi_percent = fmt(bg_color=STRIPE, bold=True, font_size=19, align='center', font_color=TEAL, num_format='0%')
         self.small = fmt(font_color=MUTED, font_size=10)
+        self.mandatory = fmt(bold=True)
         self.warning = fmt(bg_color=AMBER, font_color='#765016')
         self.link = fmt(font_color='#21618C', underline=1, bold=True)
         self.edit = fmt(bg_color=EDIT, bottom=1, bottom_color='#B9CEDC')
