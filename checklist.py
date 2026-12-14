@@ -141,11 +141,7 @@ TASKS = {
         "Reference trusses and joists to 3D; verify continuous load path",
         "Recheck floor checklist after wall work",
         "Create S1 layout and title block",
-        "MANDATORY: Verify tall/rake wall roof overhangs. "
-        "For overhangs greater than 12 inches, confirm a "
-        "3-1/2 inch wall drop for top-bearing rakes and/or "
-        "cantilevers. Otherwise, verify an approved "
-        "project-specific engineered fastening solution.",
+        "MANDATORY: Verify tall/rake walls with overhangs exceeding 12 inches have a 3-1/2 inch drop for top bearing or an approved engineered fastening detail.",
 
     ],
 
