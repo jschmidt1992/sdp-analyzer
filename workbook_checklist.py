@@ -1,10 +1,10 @@
 """Native checkbox checklist worksheets and extracted-design verification."""
 import re
-from checklist import get_tasks, get_setup_level
+from checklist import get_task_items, get_setup_level
 from workbook_styles import (configure_sheet, heading, safe_write, merged_text,
                              internal_link, wrapped_height, data_bar, STEEL, TEAL)
 from project_information import project_heading, identity_formula
-from workbook_formulas import level_formulas, task_state
+from workbook_formulas import level_formulas, task_state, RESPONSIBILITIES, TASK_MODES
 
 LEVEL_TITLES = {
     'General Setup': 'General Setup', 'SL1': 'Sublevel Design',
@@ -76,6 +76,8 @@ def information_table(ws, row, records, styles, empty_message):
                                        [20, 54, 30, 19, 43], 38))
         row += 1
     ws.conditional_format(first, 0, row - 1, 8, {'type': 'formula',
+                          'criteria': f'=LEFT($E{first+1},8)="Conflict"', 'format': styles.conflict_cf, 'stop_if_true': True})
+    ws.conditional_format(first, 0, row - 1, 8, {'type': 'formula',
                           'criteria': f'=AND($C{first+1}=TRUE,$B{first+1}<>"")', 'format': styles.reviewed_cf})
     ws.conditional_format(first, 0, row - 1, 8, {'type': 'formula',
                           'criteria': f'=AND($C{first+1}=TRUE,$B{first+1}="")', 'format': styles.conflict_cf})
@@ -100,7 +102,21 @@ def create_level_sheet(wb, styles, level, project_name, setup, info=None):
         safe_write(ws, 2, col, label, styles.kpi_label)
     ws.set_row(2, 30)
     ws.set_row(3, 29)
-    merged_text(ws, 3, 0, 3, 5, 'Blue cells are editable. Verify source information independently of checklist completion.', styles.small)
+    safe_write(ws, 3, 0, 'Responsibility', styles.label)
+    safe_write(ws, 3, 1, RESPONSIBILITIES[0], styles.edit)
+    ws.data_validation('B4', {'validate': 'list', 'source': list(RESPONSIBILITIES),
+                             'ignore_blank': False, 'error_type': 'stop',
+                             'input_title': 'Design responsibility',
+                             'input_message': 'Not assigned excludes this entire workstream from your progress.'})
+    merged_text(ws, 3, 2, 3, 3, 'Task mode', styles.label)
+    merged_text(ws, 3, 4, 3, 5, TASK_MODES[0], styles.edit)
+    ws.data_validation('E4', {'validate': 'list', 'source': list(TASK_MODES),
+                             'ignore_blank': False, 'error_type': 'stop',
+                             'input_title': 'Bulk task status',
+                             'input_message': 'Complete All asserts all tasks are done. Individual Tasks restores checkbox selections.'})
+    ws.write_comment('E4', 'Bulk modes change effective Status and progress only. They do not change individual checkboxes, notes, or source verification. Select Individual Tasks to restore individual selections. Not assigned takes precedence.')
+    merged_text(ws, 4, 0, 4, 8, 'Bulk modes override Status and progress, not checkbox values. Return to Individual Tasks to restore your selections. Not assigned excludes this workstream.', styles.small)
+    ws.set_row(4, 32)
     criteria, notes = select_information(level, setup)
     row = 5
     section(ws, row, '01  DESIGN CRITERIA', styles)
@@ -113,7 +129,7 @@ def create_level_sheet(wb, styles, level, project_name, setup, info=None):
     row += 1
     section(ws, row, '03  DESIGN CHECKLIST', styles)
     row += 1
-    merged_text(ws, row, 0, row, 8, 'Check Complete or N/A — never both. Unchecked tasks remain outstanding. Enter notes and initials as needed.', styles.small)
+    merged_text(ws, row, 0, row, 8, 'Individual Tasks: check Complete or N/A, never both. Bulk modes and responsibility override effective Status only. Verify every mandatory item before marking complete.', styles.small)
     ws.set_row(row, 29)
     row += 1
     header = row
@@ -121,11 +137,10 @@ def create_level_sheet(wb, styles, level, project_name, setup, info=None):
                       'Status', 'Designer', 'Date', 'Checked by'], styles)
     row += 1
     first = row + 1  # Excel row number.
-    tasks = get_tasks(level)
-    prefix = {'General Setup': 'GS', 'Final Paperwork': 'FP'}.get(level, level)
-    for i, task in enumerate(tasks):
+    tasks = get_task_items(level)
+    for i, (task_id, task) in enumerate(tasks):
         parity = i % 2
-        safe_write(ws, row, 0, f'{prefix}-{i+1:02d}', styles.centers[parity])
+        safe_write(ws, row, 0, task_id, styles.centers[parity])
         if task.startswith("MANDATORY: "):
             ws.write_rich_string(
                 row,
@@ -154,15 +169,15 @@ def create_level_sheet(wb, styles, level, project_name, setup, info=None):
         ws.write_formula(cell, formulas[key], fmt, cache)
     data_bar(ws, 1, 8)
     ws.conditional_format('I4', {'type': 'cell', 'criteria': '>', 'value': 0, 'format': styles.conflict_cf})
-    for expr, fmt in [(f'=AND($C{first}=TRUE,$D{first}=TRUE)', styles.conflict_cf),
-                      (f'=AND($C{first}=FALSE,$D{first}=TRUE)', styles.na_cf),
-                      (f'=AND($C{first}=TRUE,$D{first}=FALSE)', styles.done_cf)]:
+    for expr, fmt in [(f'=$F{first}="CONFLICT"', styles.conflict_cf),
+                      (f'=OR($F{first}="N/A",$F{first}="Not assigned")', styles.na_cf),
+                      (f'=$F{first}="Complete"', styles.done_cf)]:
         ws.conditional_format(first-1, 0, last-1, 8,
                               {'type': 'formula', 'criteria': expr, 'format': fmt, 'stop_if_true': True})
     ws.autofilter(header, 0, last-1, 8)
     # Freeze only the top progress summary: a variable-height criteria block must not occupy the entire viewport.
-    ws.freeze_panes(4, 0)
-    ws.repeat_rows(0, 3)
+    ws.freeze_panes(5, 0)
+    ws.repeat_rows(0, 4)
     row += 1
     section(ws, row, '04  DESIGN REVIEW & SIGN-OFF', styles)
     row += 1

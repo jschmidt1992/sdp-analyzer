@@ -66,6 +66,38 @@ def allowed_path(parts):
     )
 
 
+SUPERSEDED_STATUS = 'Review: void/superseded folder'
+
+
+def is_superseded(document):
+    """Check full source ancestry, including stripped ZIP wrapper directories.
+
+    Use exact configured directory names, not speculative filename heuristics.
+    """
+    def parent_parts(path):
+        return PurePosixPath(str(path).replace('\\', '/')).parts[:-1]
+
+    paths = parent_parts(document.source_location)
+    if document.source_type == 'ZIP':
+        paths += parent_parts(document.member_name)
+    else:
+        paths += parent_parts(document.local_path)
+    folders = PurePosixPath(document.folder.replace('\\', '/')).parts
+    return any(part.casefold() in VOID_PARTS for part in paths + folders)
+
+
+def is_superseded_row(row):
+    """Legacy-compatible predicate for inventory rows and explicit source paths."""
+    if str(row.get('Document Status', '')).startswith(SUPERSEDED_STATUS):
+        return True
+    folder = PurePosixPath(str(row.get('Folder', '')).replace('\\', '/')).parts
+    source_paths = [row.get(k, '') for k in ('Local File Path', 'Path Within ZIP', 'Source Location')]
+    parts = folder
+    for path in source_paths:
+        parts += PurePosixPath(str(path).replace('\\', '/')).parts[:-1]
+    return any(part.casefold() in VOID_PARTS for part in parts)
+
+
 @dataclass(frozen=True)
 class DocumentSource:
     """Serializable description of one document, not an open file handle."""

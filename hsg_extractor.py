@@ -5,7 +5,7 @@ from openpyxl import load_workbook
 
 from config import (MAX_HSG_FILE_SIZE, MAX_HSG_ROWS, MAX_HSG_COLUMNS,
                     MAX_HSG_FINDINGS, HASH_BLOCK_SIZE)
-from document_source import AnalysisCancelled, DocumentReader, document_from_row
+from document_source import AnalysisCancelled, DocumentReader, document_from_row, is_superseded_row, is_superseded
 from project_information import extract_project_information
 from field_mappings import (CRITICAL_FIELDS, HSG_SHEET_WORDS, HSG_KEYWORDS,
                             WALL_SHEATHING_FALLBACK, norm_label)
@@ -31,11 +31,11 @@ def critical_candidates(sheet, filename, source, check_cancelled=None):
             output.append([category, field, '', sheet.title, label_cell,
                            ', '.join(candidates), 'Missing / blank', filename, source])
             continue
-        address, value = values[0]
-        status = ('Conflict - review' if len(set(v for _, v in values)) > 1
+        status = ('Conflict - review all candidate values' if len({v for _, v in values}) > 1
                   else 'Candidate - designer verify')
-        output.append([category, field, value[:800], sheet.title, label_cell,
-                       address, status, filename, source])
+        for address, value in values:
+            output.append([category, field, value[:32767], sheet.title, label_cell,
+                           address, status, filename, source])
     seen, deduped = {}, []
     for row in output:
         if (row[0] == 'Special Notes' and row[2]
@@ -54,20 +54,48 @@ def critical_candidates(sheet, filename, source, check_cancelled=None):
 
 def apply_wall_sheathing_fallback(book, setup, source):
     mapping = WALL_SHEATHING_FALLBACK
-    sheathing = next((row for row in setup if row[1] == mapping['field']
-                      and row[8] == source), None)
-    if (not sheathing or sheathing[6] != 'Missing / blank'
-            or mapping['worksheet'] not in book.sheetnames):
+    candidates = [row for row in setup if row[1] == mapping['field'] and row[8] == source]
+    if not candidates or mapping['worksheet'] not in book.sheetnames:
         return
     production = book[mapping['worksheet']]
     label = production[mapping['label_cell']].value
     value = production[mapping['value_cell']].value
-    if mapping['expected_label'] in norm_label(label) and value not in (None, ''):
-        sheathing[2] = str(value)
-        sheathing[3] = mapping['worksheet']
-        sheathing[4] = mapping['label_cell']
-        sheathing[5] = mapping['value_cell']
-        sheathing[6] = 'Secondary Production source - designer verify'
+    if mapping['expected_label'] not in norm_label(label) or value in (None, ''):
+        return
+    value = str(value).strip()
+    if not value:
+        return
+    sheathing = candidates[0]
+    if sheathing[6] == 'Missing / blank':
+        sheathing[2:7] = [value, mapping['worksheet'], mapping['label_cell'],
+                          mapping['value_cell'], 'Secondary Production source - designer verify']
+    elif sheathing[2] and value != sheathing[2]:
+        for record in candidates:
+            record[6] = 'Conflict - review all candidate values'
+        setup.append([sheathing[0], sheathing[1], value, mapping['worksheet'],
+                      mapping['label_cell'], mapping['value_cell'],
+                      'Conflict - review all candidate values', sheathing[7], source])
+
+
+def mark_structural_conflicts(setup, issues):
+    """Compare single-valued design criteria across all imported active HSGs.
+
+    Keep every distinct candidate and source location. Notes remain additive,
+    and project metadata is handled separately by project_information.py.
+    """
+    groups = {}
+    for record in setup:
+        if record[0] in ('Project Information', 'Special Notes') or not record[2]:
+            continue
+        if 'error' in str(record[6]).casefold() or 'mismatch' in str(record[6]).casefold():
+            continue
+        groups.setdefault((record[0], record[1]), []).append(record)
+    for (_, field), records in groups.items():
+        distinct = {' '.join(str(r[2]).casefold().split()) for r in records}
+        if len(distinct) > 1 or any(str(r[6]).startswith('Conflict') for r in records):
+            for r in records:
+                r[6] = 'Conflict - review all candidate values'
+            issues.append(f'Structural criteria conflict: {field}. Compare all values and source cells in Information Review.')
 
 
 def extract_hsg(path, inventory_rows, progress_callback=None, check_cancelled=None):
@@ -85,12 +113,19 @@ def extract_hsg(path, inventory_rows, progress_callback=None, check_cancelled=No
         if progress_callback:
             progress_callback(max(0.0, min(1.0, fraction)), detail)
 
-    candidates = [row for row in inventory_rows if row['Category'] == 'HSG'
-                  and row['Extension'] in ('.xlsm', '.xlsx')]
+    candidates = []
+    for row in inventory_rows:
+        check()
+        if row['Category'] != 'HSG' or row['Extension'] not in ('.xlsm', '.xlsx'):
+            continue
+        if is_superseded_row(row):
+            issues.append(f"Skipped superseded HSG: {row.get('Filename', '')} ({row.get('Source Location', '')}). Select an active revision for extraction.")
+        else:
+            candidates.append(row)
     total_books = len(candidates)
     check()
     if not candidates:
-        issues.append('No HSG Excel workbook found in selected documents; HSG PDFs are not parsed.')
+        issues.append('No active HSG Excel workbook found in selected documents; HSG PDFs are not parsed.')
         report(1.0, 'No HSG workbooks found.')
         return findings, issues, setup
 
@@ -105,6 +140,10 @@ def extract_hsg(path, inventory_rows, progress_callback=None, check_cancelled=No
             try:
                 document = document_from_row(entry, path)
                 source = document.source_path
+                if is_superseded(document):
+                    issues.append(f'Skipped superseded HSG: {source}. Select an active revision for extraction.')
+                    report(book_end, f'Skipped superseded HSG: {filename}')
+                    continue
                 if document.size > MAX_HSG_FILE_SIZE:
                     issues.append(source + ': exceeds 80 MB uncompressed safety limit.')
                     report(book_end, f'Skipped oversized HSG: {filename}')
@@ -175,6 +214,7 @@ def extract_hsg(path, inventory_rows, progress_callback=None, check_cancelled=No
                                         issues.append(f'Reached {MAX_HSG_FINDINGS} extracted entries; remaining cells skipped.')
                                         report(1.0, 'HSG extraction limit reached.')
                                         setup.extend(project_records)
+                                        mark_structural_conflicts(setup, issues)
                                         return findings, issues, setup
                             report(sheet_end, detail)
                     finally:
@@ -186,6 +226,7 @@ def extract_hsg(path, inventory_rows, progress_callback=None, check_cancelled=No
                 check()
                 issues.append(source + ': could not read HSG (' + str(exc)[:180] + ')')
             report(book_end, f'Finished HSG: {filename}')
+    mark_structural_conflicts(setup, issues)
     if not findings:
         issues.append('No adjacent labeled values found; layout may use merged or distant fields.')
     report(1.0, f'{len(setup)} setup candidates; {len(findings)} secondary findings.')

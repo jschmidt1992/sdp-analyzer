@@ -4,9 +4,9 @@ import hashlib
 import zipfile
 from collections import defaultdict
 
-from config import HASH_BLOCK_SIZE, VOID_PARTS
+from config import HASH_BLOCK_SIZE
 from document_classifier import classify
-from document_source import DocumentReader, discover_documents
+from document_source import DocumentReader, discover_documents, is_superseded, SUPERSEDED_STATUS
 
 
 def analyze_sources(sources, progress_callback=None, check_cancelled=None, excluded_ids=()):
@@ -62,12 +62,12 @@ def analyze_sources(sources, progress_callback=None, check_cancelled=None, exclu
             digest = digest_builder.hexdigest()
             hashes[digest].append(len(rows))
             by_name[document.filename.casefold()].add(digest)
-            void = bool(set(part.casefold() for part in document.folder.split('/')) & VOID_PARTS)
+            void = is_superseded(document)
             rows.append({
                 'Category': category, 'Level': level or 'General', 'Stage': stage,
                 'Filename': document.filename, 'Folder': document.folder,
                 'Extension': document.extension, 'Size (KB)': round(document.size / 1024, 1),
-                'Document Status': ('Review: void/superseded folder' if void else 'Candidate: verify revision'),
+                'Document Status': (SUPERSEDED_STATUS if void else 'Candidate: verify revision'),
                 'Duplicate Status': '', 'SHA256': digest,
                 'Path Within ZIP': document.member_name,
                 'Source Type': document.source_type,

@@ -5,7 +5,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
-from checklist import get_tasks
+from checklist import get_tasks, get_project_levels, get_task_items
 from workbook_generator import create_design_workbook, export_workbook
 from workbook_formulas import level_formulas, task_state
 from workbook_checklist import select_information
@@ -48,11 +48,13 @@ class ProfessionalWorkbookTests(unittest.TestCase):
             # XlsxWriter encodes the checkbox property as an XFComplement extension.
             checkbox_styles = {i for i, xf in enumerate(xfs) if b'xfComplement' in ET.tostring(xf)}
             self.assertTrue(checkbox_styles)
-            for name in ('General Setup','F1','Final Paperwork'):
+            for name in get_project_levels(self.rows):
                 root = sheet_data(z,name)
                 tasks = len(get_tasks(name))
-                first = int(re.search(r'C(\d+):', formula(root,'G2')).group(1))
-                self.assertIsNone(root.find('s:dataValidations',NS))
+                first = int(re.search(r'F(\d+):', formula(root,'G2')).group(1))
+                validations = root.findall('s:dataValidations/s:dataValidation',NS)
+                self.assertEqual({v.get('sqref') for v in validations}, {'B4','E4'})
+                self.assertTrue(all(v.get('type') == 'list' for v in validations))
                 for r in range(first, first+tasks):
                     for col in ('C','D'):
                         c = cell(root,f'{col}{r}')
@@ -66,23 +68,24 @@ class ProfessionalWorkbookTests(unittest.TestCase):
     def test_formulas_and_default_cached_counts(self):
         with zipfile.ZipFile(self.path) as z:
             master = sheet_data(z,'Master Checklist')
-            total = sum(len(get_tasks(n)) for n in ('General Setup','F1','Final Paperwork'))
+            total = sum(len(get_tasks(n)) for n in get_project_levels(self.rows))
             self.assertEqual(int(value(master,'D4')),total)
             self.assertEqual(int(value(master,'H4')),total)
             self.assertEqual(int(value(master,'B4')),0)
-            self.assertIn('SUM(C8:C10)',formula(master,'B4'))
+            self.assertIn('SUM(C8:C12)',formula(master,'B4'))
             level = sheet_data(z,'F1')
-            first = int(re.search(r'C(\d+):',formula(level,'G2')).group(1))
+            first = int(re.search(r'F(\d+):',formula(level,'G2')).group(1))
             last = first+len(get_tasks('F1'))-1
             f = level_formulas(first,last)
             for address,key in [('G2','complete'),('H2','applicable'),('I2','progress'),('G4','total'),('H4','na'),('I4','conflict')]:
                 self.assertEqual(formula(level,address),f[key][1:])
             self.assertEqual(formula(level,f'F{first}'),task_state(first)[1:])
-            self.assertIn('TRUE',f['conflict'])
-            self.assertIn('FALSE',f['complete'])
-            self.assertIn('FALSE',f['na'])
+            self.assertIn('"CONFLICT"',f['conflict'])
+            self.assertIn('"Complete"',f['complete'])
+            self.assertIn('"N/A"',f['na'])
+            self.assertIn('"Not assigned"',f['applicable'])
             self.assertIn('CONFLICT',task_state(first))
-            self.assertIn('AND($C',z.read('xl/worksheets/sheet4.xml').decode())
+            self.assertTrue(any('CONFLICT' in (c.find('s:formula',NS).text or '') for c in level.findall('s:conditionalFormatting/s:cfRule',NS) if c.find('s:formula',NS) is not None))
             calc = ET.fromstring(z.read('xl/workbook.xml')).find('s:calcPr',NS)
             self.assertIn(calc.get('calcMode'),(None,'auto'))
             self.assertEqual(calc.get('fullCalcOnLoad'),'1')
