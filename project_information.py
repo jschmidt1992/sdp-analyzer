@@ -30,6 +30,23 @@ PROJECT_FIELDS = (
     ('Production & installation', 'Set crew', 'Later / when assigned', ((P,'Y57','Crew','Z57'),)),
     ('Production & installation', 'Crane company', 'Later / when assigned', ((P,'Y58','Crane','Z58'),)),
     ('Source metadata', 'HSG date', 'As documented', ((C,'X2','Date','AF2'),)),
+    ('Additional source information', 'Primary document type', 'When available', ()),
+    ('Additional source information', 'Order Spec template version', 'When available', ()),
+    ('Additional source information', 'Builder number', 'When available', ()),
+    ('Additional source information', 'Builder mobile phone', 'When available', ()),
+    ('Additional source information', 'Builder address', 'When available', ()),
+    ('Additional source information', 'Builder city', 'When available', ()),
+    ('Additional source information', 'Builder state', 'When available', ()),
+    ('Additional source information', 'Builder ZIP code', 'When available', ()),
+    ('Additional source information', 'Area manager', 'When available', ()),
+    ('Additional source information', 'Quote date', 'When available', ()),
+    ('Additional source information', 'Plan revision date', 'When available', ()),
+    ('Additional source information', 'Homeowner current address', 'When available', ()),
+    ('Additional source information', 'Homeowner phone', 'When available', ()),
+    ('Additional source information', 'Homeowner email', 'When available', ()),
+    ('Additional source information', 'Requested set date', 'When available', ()),
+    ('Additional source information', 'Set date (Plant Spec)', 'When available', ()),
+    ('Additional source information', 'Loads', 'When available', ()),
 )
 
 
@@ -73,6 +90,8 @@ def extract_project_information(book, filename, source, check_cancelled=None):
                     values[(sheet,coords[(r,c)])] = value
     records = []
     for _, field, _, locations in PROJECT_FIELDS:
+        if not locations:
+            continue
         valid, mismatch, populated, errors = [], [], [], []
         for sheet, label, expected, cell in locations:
             if sheet not in book.sheetnames:
@@ -150,6 +169,18 @@ def summarize_project_information(setup):
             result[field]['status'] = 'Derived from city/state/ZIP - verify'
         elif address['value']:
             result[field]['status'] = 'Address format not recognized - enter manually'
+        direct = [r for r in setup if len(r)>=9 and r[0]==CATEGORY and r[1]==field]
+        if direct:
+            populated = [r for r in direct if clean(r[2])]
+            distinct = {' '.join(clean(r[2]).casefold().split()) for r in populated}
+            result[field]['source'] = '\n'.join(dict.fromkeys(f'{r[7]} / {r[3]}!{r[5]}\n{r[8]}' for r in direct))
+            if len(distinct)>1:
+                result[field]['value']=''; result[field]['status']='Conflict - review source values'
+                result[field]['source']='\n'.join(f'{r[2]} | {r[7]} / {r[3]}!{r[5]}\n{r[8]}' for r in populated)
+            elif populated:
+                result[field]['value']=clean(populated[0][2]); result[field]['status']='Candidate - designer verify'
+            else:
+                result[field]['value']=''; result[field]['status']=direct[0][6]
     return result
 
 

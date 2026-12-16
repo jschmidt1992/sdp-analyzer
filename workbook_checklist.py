@@ -1,5 +1,6 @@
 """Native checkbox checklist worksheets and extracted-design verification."""
 import re
+from order_spec_mappings import NOTE_LEVELS as ORDER_NOTE_LEVELS
 from checklist import get_task_items, get_setup_level
 from workbook_styles import (configure_sheet, heading, safe_write, merged_text,
                              internal_link, wrapped_height, data_bar, STEEL, TEAL)
@@ -29,6 +30,8 @@ def workstream_title(level):
 
 def note_levels(item):
     levels = {NOTE_FIELDS.get(item[1])}
+    if item[3] in ('Engineering Info', 'Additional Sales Support Notes'):
+        levels = {ORDER_NOTE_LEVELS.get(item[1])}
     if str(item[3]).casefold().startswith('critical'):
         for cell in re.findall(r'[A-Z]+\d+', str(item[5]).upper()):
             levels.add(NOTE_CELLS.get(cell))

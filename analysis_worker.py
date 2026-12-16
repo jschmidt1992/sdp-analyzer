@@ -8,7 +8,7 @@ from config import (
 )
 from document_source import AnalysisCancelled
 from file_processor import analyze_sources
-from hsg_extractor import extract_hsg
+from primary_document import extract_primary_document
 
 
 def run_analysis(project_path, result_queue, cancel_event, excluded_ids=()):
@@ -56,15 +56,15 @@ def run_analysis(project_path, result_queue, cancel_event, excluded_ids=()):
 
     def hsg_progress(fraction, detail):
         progress(PROGRESS_ZIP_END + fraction * (PROGRESS_HSG_END - PROGRESS_ZIP_END),
-                 'Extracting HSG information', detail)
+                 'Extracting primary document information', detail)
 
     try:
         progress(0, 'Initializing analysis', 'Starting background process...', force=True)
         progress(PROGRESS_ZIP_START, 'Scanning documents', 'Discovering selected sources...', force=True)
         rows = analyze_sources(project_path, inventory_progress, check_cancelled, excluded_ids)
-        progress(PROGRESS_ZIP_END, 'Extracting HSG information',
+        progress(PROGRESS_ZIP_END, 'Extracting primary document information',
                  f'{len(rows)} documents identified.', force=True)
-        findings, issues, setup = extract_hsg(
+        findings, issues, setup = extract_primary_document(
             project_path, rows, progress_callback=hsg_progress, check_cancelled=check_cancelled,
         )
         check_cancelled()

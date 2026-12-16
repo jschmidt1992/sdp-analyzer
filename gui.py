@@ -14,6 +14,7 @@ from config import (APP_TITLE, WINDOW_SIZE, WORKBOOK_SUFFIX, GUI_COLUMNS,
                     INVENTORY_BATCH_DELAY_MS, PROCESS_SHUTDOWN_TIMEOUT, PROGRESS_HSG_END)
 from analysis_worker import run_analysis
 from document_source import normalize_sources
+from primary_document import primary_document_type, MIXED_WARNING
 from project_naming import suggest_project_name, safe_filename_component, is_generated_workbook
 from workbook_generator import create_design_workbook
 
@@ -309,7 +310,7 @@ class App:
         if not ids:
             return
         self.excluded_ids.update(ids)
-        self.invalidate_results(f'{len(ids)} documents excluded. Reanalyze to refresh results and HSG findings.')
+        self.invalidate_results(f'{len(ids)} documents excluded. Reanalyze to refresh results and primary document findings.')
 
     def restore_excluded(self):
         if self.busy or not self.excluded_ids:
@@ -465,6 +466,8 @@ class App:
         self.findings = result.get('findings', [])
         self.setup = result.get('setup', [])
         self.issues = result.get('issues', [])
+        if primary_document_type(self.rows) == 'Conflict':
+            messagebox.showwarning('Select one primary document type', MIXED_WARNING)
         self.update_project_suggestion(self.rows)
         self.render_index = 0
         self.render_generation += 1
@@ -534,7 +537,10 @@ class App:
             filetypes=[('Excel workbook', '*.xlsx')])
         if not output:
             return
-        # Do not overwrite a source HSG workbook selected for analysis.
+        if primary_document_type(self.rows) == 'Conflict':
+            messagebox.showerror('Export blocked', MIXED_WARNING)
+            return
+        # Do not overwrite any selected source workbook.
         destination = os.path.normcase(str(Path(output).resolve()))
         source_paths = [source['path'] for source in self.sources if source['kind'] != 'folder']
         source_paths.extend(row.get('Local File Path', '') for row in self.rows)

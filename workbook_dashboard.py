@@ -4,6 +4,7 @@ from workbook_styles import (configure_sheet, safe_write, merged_text, heading,
 from project_information import project_heading, identity_formula, location_formula
 from workbook_formulas import level_ref, overall_progress
 from workbook_checklist import workstream_title
+from primary_document import findings_sheet_name
 
 
 def populate_dashboard(ws, styles, project_name, workstreams, rows, has_findings, info=None):
@@ -86,7 +87,7 @@ def populate_dashboard(ws, styles, project_name, workstreams, rows, has_findings
                ('Information Review','Mapped fields, source references and warnings'),
                ('Document Inventory','Imported documents, source paths and duplicate review')]
     if has_findings:
-        reports.append(('HSG Findings','Secondary extracted values for designer verification'))
+        reports.append((findings_sheet_name(rows),'Secondary extracted values for designer verification'))
     for sheet, description in reports:
         internal_link(ws, row, 0, sheet, sheet, styles.link)
         merged_text(ws, row, 1, row, 9, description, styles.rows[row % 2])

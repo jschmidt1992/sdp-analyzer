@@ -165,7 +165,8 @@ TASKS = {level: [text for _, text in items] for level, items in TASK_ITEMS.items
 LEVEL_ORDER = ('SL1', 'F1', 'F2', 'S1', 'S2', 'R1', 'R2')
 ESSENTIAL_LEVELS = frozenset(('F1', 'S1', 'R1'))
 CATEGORY_LEVEL_MAPPING = {'Foundation': 'General Setup', 'Floor Framing': 'F1',
-                          'Wall Framing': 'S1', 'Openings / Stairs': 'S1'}
+                          'Wall Framing': 'S1', 'Openings / Stairs': 'S1',
+                          'Stairs': 'F1', 'Roof Framing': 'R1', 'Loads / Codes': 'R1'}
 
 
 def get_project_levels(rows):

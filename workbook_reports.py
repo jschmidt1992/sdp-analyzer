@@ -1,5 +1,6 @@
 """Formatted source reports. Existing header row and column positions are retained."""
 from collections import Counter
+from primary_document import primary_document_type, findings_sheet_name
 from config import HEADERS
 from project_information import PROJECT_FIELDS, summarize_project_information, project_heading, identity_formula
 from field_mappings import HSG_HEADERS, SETUP_HEADERS
@@ -84,9 +85,15 @@ def create_project_summary(wb, styles, rows, project_name, setup, dashboard=True
         for field in fields:
             item = info[field]
             status = item['status']
+            if field == 'Primary document type':
+                kind=primary_document_type(rows)
+                if kind != 'None':
+                    item=dict(item, value=kind if kind != 'Conflict' else '', status='Select one primary document type' if kind=='Conflict' else 'Identified from active inventory')
+                    status=item['status']
             if field == 'HSG project number' and item['value'] and item['value'] != str(project_name).strip():
                 status = 'Project number differs from export name - review'
-            safe_write(ws,row,0,field,styles.label)
+            display_field = 'Source project number' if field == 'HSG project number' else field
+            safe_write(ws,row,0,display_field,styles.label)
             safe_write(ws,row,1,item['value'],styles.edit)
             ws.insert_checkbox(row,2,False,styles.checks[row%2])
             safe_write(ws,row,3,status,styles.warning if 'review' in status.lower() and 'designer verify' not in status.lower() else styles.rows[row%2])
@@ -98,14 +105,14 @@ def create_project_summary(wb, styles, rows, project_name, setup, dashboard=True
             ws.conditional_format(row,0,row,2,{'type':'formula','criteria':f'=AND($C{row+1}=TRUE,$B{row+1}="")','format':styles.conflict_cf})
             row += 1
         row += 1
-    merged_text(ws,row,0,row,5,'06  DESIGN ADMINISTRATION',styles.section); row += 1
+    merged_text(ws,row,0,row,5,f'{len(sections)+1:02d}  DESIGN ADMINISTRATION',styles.section); row += 1
     for field in ('Structural designer','Design reviewer','Design start date','Design completion date'):
         safe_write(ws,row,0,field,styles.label)
         safe_write(ws,row,1,'',styles.date if 'date' in field else styles.edit)
         ws.set_row(row,30); row += 1
     row += 1
-    merged_text(ws,row,0,row,5,'07  DOCUMENT & DESIGN SUMMARY',styles.section); row += 1
-    records = [('Files scanned',len(rows)),('HSG structural mapped fields',sum(r[0]!='Project Information' for r in setup if len(r)>=9)),('Design criteria','Not independently verified'),('Checklist','CHECK LIST-2026 tasks; designer verification required')]
+    merged_text(ws,row,0,row,5,f'{len(sections)+2:02d}  DOCUMENT & DESIGN SUMMARY',styles.section); row += 1
+    records = [('Files scanned',len(rows)),('Structural mapped fields',sum(r[0]!='Project Information' for r in setup if len(r)>=9)),('Design criteria','Not independently verified'),('Checklist','CHECK LIST-2026 tasks; designer verification required')]
     records += source_counts(rows)
     records += [('Files with identical copies',sum('Identical content' in r.get('Duplicate Status','') for r in rows)),('Files with same-name conflicts',sum('different content' in r.get('Duplicate Status','') for r in rows))]
     for field,value in records:
@@ -132,8 +139,8 @@ def create_information_review(wb, styles, setup, issues, project_name, dashboard
                   [25, 28, 62, 32, 43, 18, 57], project_name, '#B48A38', dashboard, warning_columns=(3,))
 
 
-def create_hsg_findings(wb, styles, findings, project_name, dashboard=True):
-    return report(wb, styles, 'HSG Findings', HSG_HEADERS, findings,
+def create_hsg_findings(wb, styles, findings, project_name, dashboard=True, name='HSG Findings'):
+    return report(wb, styles, name, HSG_HEADERS, findings,
                   [35, 24, 14, 32, 14, 58, 35, 57], project_name, '#84909E', dashboard, warning_columns=(6,))
 
 
@@ -148,7 +155,7 @@ def create_legacy_reports(wb, styles, rows, project_name, findings, issues, setu
         subset = [r for r in rows if r.get('Level','') == level]
         records.append([level, len(subset), ', '.join(sorted({r.get('Category','') for r in subset}))])
     report(wb, styles, 'Level Summary', ['Level','Files','Categories'], records, [20, 15, 75], project_name)
-    create_hsg_findings(wb, styles, findings, project_name, False)
+    create_hsg_findings(wb, styles, findings, project_name, False, findings_sheet_name(rows))
     notes = list(issues or ['No extraction warnings reported.']) + [
         'Critical Information uses mapped candidates; verify every value and source location.',
         'HSG Findings contains secondary Production and Homebuyer Selection candidates.',

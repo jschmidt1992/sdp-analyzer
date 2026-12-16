@@ -10,6 +10,7 @@ import xlsxwriter
 from xlsxwriter.worksheet import Worksheet
 
 from checklist import get_project_levels
+from primary_document import findings_sheet_name
 from project_information import summarize_project_information
 from workbook_styles import Styles
 from workbook_dashboard import populate_dashboard
@@ -54,7 +55,7 @@ def create_design_workbook(rows, output, project_name, findings=None, issues=Non
         create_information_review(wb, styles, setup, issues, project_name)
         create_inventory(wb, styles, rows, project_name)
         if findings:
-            create_hsg_findings(wb, styles, findings, project_name)
+            create_hsg_findings(wb, styles, findings, project_name, name=findings_sheet_name(rows))
         populate_dashboard(dashboard, styles, project_name, streams, rows, bool(findings), info)
     _generate(output, project_name, populate)
 
