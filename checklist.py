@@ -23,6 +23,11 @@ TASKS = {
         "Enter floor deck/slab on floor level",
         "Add roof and ceiling planes",
         "Adjust wall heights for sunken areas, tall walls, truss tails and garage rake conditions",
+        "Calculate headers",
+        "Calculate beams",
+        "Calculate joists",
+        "Enter global stud start",
+        "MANDATORY: For slab foundations, dimension all exterior door openings from a wall corner and indicate opening widths for door placement and sill sealer installation.",
 
     ],
 
