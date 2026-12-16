@@ -151,6 +151,46 @@ CRITICAL_FIELDS = [
     ),
 
     (
+        "Foundation",
+        "Slab thickness over footing",
+        "X19",
+        "Slab Thickness Over Footing",
+        ["AG19"],
+    ),
+
+    (
+        "Foundation",
+        "Basement post bearing",
+        "X20",
+        "Basement Post Bearing",
+        ["AG20"],
+    ),
+
+    (
+        "Foundation",
+        "Service door finish drop",
+        "X21",
+        "Service Door, Finish Drop",
+        ["AG21"],
+    ),
+
+    (
+        "Foundation",
+        "Overhead door finish drop",
+        "X22",
+        "Overhead Door, Finish Drop",
+        ["AG22"],
+    ),
+
+    (
+        "Foundation",
+        "Door drop measurement reference",
+        "G26",
+        "Service Door & Overhead Door Drops are from top of garage foundation to top of garage slab",
+        ["G26"],
+    ),
+
+    (
         "Floor Framing",
         "Floor system",
         "G37",
